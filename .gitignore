@@ -1,0 +1,9 @@
+/*
+!/.gitignore
+!/models/
+!/services/
+!/tests/
+!/cli*.py
+!/main_gui.py
+**/__pycache__/
+*.py[cod]
