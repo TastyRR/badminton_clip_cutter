@@ -50,7 +50,7 @@ def draw_scoreboard_png(
     team_a: str, team_b: str,
     sa: int, sb: int
 ):
-    """绘制单张比分牌PNG，透明底，半透明黑底板+白色文字"""
+    """绘制单张比分牌PNG, 透明底, 半透明黑底板+白色文字"""
     base_fsize = int(height * 0.042)
     fsize = max(16, int(base_fsize * opts.scale))
     mh = 20
@@ -71,7 +71,7 @@ def draw_scoreboard_png(
 
     pad_inner = get_text_size("中", font)
 
-    # 先裁剪队名，再测量宽度，保证测量和绘制文字一致
+    # 先裁剪队名, 再测量宽度, 保证测量和绘制文字一致
     ta = team_a[:20]
     tb = team_b[:20]
     ta_w = get_text_size(ta, font)
@@ -97,7 +97,7 @@ def draw_scoreboard_png(
         board_x, board_y = width - total_w - mh, height - total_h - mv
 
     alpha = int(round(255 * (opts.opacity / 100.0)))
-    # 画布：只需要比分牌区域大小，透明背景
+    # 画布: 只需要比分牌区域大小, 透明背景
     im = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(im)
 
@@ -134,16 +134,16 @@ def build_overlay_filter(
         team_b: str
 ) -> tuple[str, list[Path]]:
     """
-    单链overlay：仅在比分变更点生成新记分牌图片，新图覆盖旧图，持续到视频末尾
-    时序规则：
-    1. [0.0, round0.end_ts)：第一个回合开局比分
-    2. [roundN.end_ts, roundN+1.end_ts)：roundN结束后的比分
-    3. [last_round.end_ts, total_dur]：持续保持到视频结束
+    单链overlay: 仅在比分变更点生成新记分牌图片, 新图覆盖旧图, 持续到视频末尾
+    时序规则:
+    1. [0.0, round0.end_ts): 第一个回合开局比分
+    2. [roundN.end_ts, roundN+1.end_ts): roundN结束后的比分
+    3. [last_round.end_ts, total_dur]: 持续保持到视频结束
     4. 最后一张图持续到视频结束
     """
     valid_rounds = [r for r in match.rounds if r.end_ts - r.serve_ts > 0.1]
     if not valid_rounds:
-        # 无回合：一张图全程0:0
+        # 无回合: 一张图全程0:0
         png_path = TMP_DIR / f"{uuid.uuid4().hex}.png"
         draw_scoreboard_png(png_path, width, height, opts, team_a, team_b, 0, 0)
         return f"[0:v][1:v]overlay=x=0:y=0:enable='gte(t,0)'[ov]", [png_path]
@@ -155,13 +155,13 @@ def build_overlay_filter(
     # 1. 收集所有变更时间点 + 对应要显示的比分
     change_points = []
     first_round = valid_rounds[0]
-    # 使用【第一个回合发球前的开局比分】
+    # 使用[ 第一个回合发球前的开局比分]
     if match.rounds[0].winner == "A":
         change_points.append( (0.0, first_round.score_a - 1, first_round.score_b) )
     else:
         change_points.append( (0.0, first_round.score_a, first_round.score_b - 1) )
 
-    # 遍历所有回合：每个回合结束时间点，生成新比分快照
+    # 遍历所有回合: 每个回合结束时间点, 生成新比分快照
     ts = 0.0
     for r in valid_rounds:
         ts += r.end_ts - r.serve_ts
@@ -176,7 +176,7 @@ def build_overlay_filter(
         bx, by, _, _ = draw_scoreboard_png(png_path, width, height, opts, team_a, team_b, sa, sb)
         png_list.append(png_path)
         new_label = f"[ov{len(fc_parts)}]"
-        # 核心：gte(t, ts) 从该时间点之后一直生效，后面的overlay覆盖前面
+        # 核心: gte(t, ts) 从该时间点之后一直生效, 后面的overlay覆盖前面
         enable_expr = f"enable='gte(t\\,{ts:.3f})'"
         fc_parts.append(f"{prev_label}[{len(png_list)}:v]overlay=x={bx}:y={by}:{enable_expr}{new_label}")
         prev_label = new_label
@@ -192,9 +192,9 @@ def burn_subtitles(clean_video: str, out_video: str, ass_name: str, crf: int,
                    total_dur: float = 0.0, progress_cb=None,
                    cwd: str | None = None, ffmpeg: str | Path = FFMPEG_EXE) -> tuple[bool, str]:
     """
-    B分支：ass_name 仅兼容占位，实际走overlay
+    B分支: ass_name 仅兼容占位, 实际走overlay
     """
-    return False, "本函数仅为接口占位，B分支需要上层先调用 build_overlay_filter"
+    return False, "本函数仅为接口占位, B分支需要上层先调用 build_overlay_filter"
 
 
 # ========== 新版烧录入口 ==========
@@ -212,8 +212,8 @@ def burn_overlay_video(
     ffmpeg: str | Path = FFMPEG_EXE
 ) -> tuple[bool, str]:
     """
-    第二阶段：对已经拼接完成的干净视频，烧录动态切换比分牌
-    clean_video：来自ClipService.render_with_progress(stream_copy=True)输出
+    第二阶段: 对已经拼接完成的干净视频, 烧录动态切换比分牌
+    clean_video: 来自ClipService.render_with_progress(stream_copy=True)输出
     """
     fc, png_list = build_overlay_filter(match, opts, width, height, team_a, team_b)
     if not png_list:
@@ -257,16 +257,16 @@ def burn_overlay_video(
                 pass
 
     if not ok:
-        return False, f"烧录失败：{detail}"
+        return False, f"烧录失败: {detail}"
     if encoder == "libx264":
-        return True, "烧录完成（NVENC不可用，已回退CPU编码）"
-    return True, "烧录完成（NVIDIA NVENC）"
+        return True, "烧录完成( NVENC不可用, 已回退CPU编码) "
+    return True, "烧录完成( NVIDIA NVENC) "
 
 
 def generate_preview_image(video_path: str, ass_path: str, out_preview_img: str,
                           match, opts: ScoreboardOptions, width:int, height:int, total_dur:float, team_a:str, team_b:str,
                           ffmpeg: str | Path = FFMPEG_EXE) -> tuple[bool, str]:
-    """B分支预览：直接绘制当前0时刻比分PNG，overlay到3s帧，不再走subtitles"""
+    """B分支预览: 直接绘制当前0时刻比分PNG, overlay到3s帧, 不再走subtitles"""
     # 取第一段比分
     timeline = []
     for r in match.rounds:
@@ -296,9 +296,9 @@ def generate_preview_image(video_path: str, ass_path: str, out_preview_img: str,
         proc.wait()
         png_tmp.unlink(missing_ok=True)
         if proc.returncode != 0:
-            return False, f"预览图生成失败：{err.strip()[-120:]}"
+            return False, f"预览图生成失败: {err.strip()[-120:]}"
         if not Path(out_preview_img).exists():
             return False, "预览文件未生成"
         return True, out_preview_img
     except FileNotFoundError:
-        return False, f"ffmpeg不存在：{ffmpeg}"
+        return False, f"ffmpeg不存在: {ffmpeg}"

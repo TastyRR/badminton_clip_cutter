@@ -58,7 +58,7 @@ class ExportThread(QThread):
                     total_dur=self.total,
                     progress_callback=lambda c: self._emit(100.0 * c / self.total, c)
                 )
-                self.finished_signal.emit(ok, msg if ok else f"导出失败：{msg}")
+                self.finished_signal.emit(ok, msg if ok else f"导出失败: {msg}")
                 return
 
             ok, msg = self.clip_svc.render_with_progress(
@@ -67,11 +67,11 @@ class ExportThread(QThread):
                 progress_callback=self._p1
             )
             if not ok:
-                self.finished_signal.emit(False, f"拼接失败：{msg}")
+                self.finished_signal.emit(False, f"拼接失败: {msg}")
                 return
 
             w, h = probe_size(clean_path)
-            # ========== B方案入口：替换原来build_ass + burn_subtitles ==========
+            # ========== B方案入口: 替换原来build_ass + burn_subtitles ==========
             ok, msg = burn_overlay_video(
                 clean_video=clean_path,
                 out_video=self.out_path,
@@ -86,12 +86,12 @@ class ExportThread(QThread):
                 progress_cb=self._p2,
                 cwd=out_dir
             )
-            self.finished_signal.emit(ok, msg if ok else f"导出失败：{msg}")
+            self.finished_signal.emit(ok, msg if ok else f"导出失败: {msg}")
 
         except Exception as e:
-            self.finished_signal.emit(False, f"异常：{str(e)}")
+            self.finished_signal.emit(False, f"异常: {str(e)}")
         finally:
-            # 只清理clean视频，png临时文件已经在burn_overlay_video内部自动清理
+            # 只清理clean视频, png临时文件已经在burn_overlay_video内部自动清理
             try:
                 if os.path.exists(clean_path):
                     os.remove(clean_path)
@@ -154,8 +154,8 @@ class ScoreboardDialog(QDialog):
         self.sld_size.setFocusPolicy(Qt.NoFocus)
         g.addWidget(self.sld_size)
 
-        # ========== 移除透明度滑块，这一块删掉了 ==========
-        # g.addWidget(QLabel("记分牌透明度（黑色底）"))
+        # ========== 移除透明度滑块, 这一块删掉了 ==========
+        # g.addWidget(QLabel("记分牌透明度( 黑色底) "))
         # self.sld_opacity = QSlider(Qt.Horizontal)
         # self.sld_opacity.setRange(5, 100)
         # self.sld_opacity.setValue(70)
@@ -172,7 +172,7 @@ class ScoreboardDialog(QDialog):
         right.addWidget(self.grp)
         right.addStretch(1)
 
-        self.tip = QLabel("提示：带记分牌版本需要二次编码，耗时较长\n⚠ 预览为模拟效果，底板固定纯黑不透明，最终效果以输出视频为准\n队名最大20字符")
+        self.tip = QLabel("提示: 带记分牌版本需要二次编码, 耗时较长\n⚠ 预览为模拟效果, 底板固定纯黑不透明, 最终效果以输出视频为准\n队名最大20字符")
         self.tip.setStyleSheet("color:#888;")
         right.addWidget(self.tip)
 
@@ -205,7 +205,7 @@ class ScoreboardDialog(QDialog):
             if rb.isChecked():
                 pos = name
                 break
-        # 固定 opacity=100，不再读取滑块
+        # 固定 opacity=100, 不再读取滑块
         return ScoreboardOptions(
             enabled=self.chk_enabled.isChecked(),
             position=pos,
@@ -258,9 +258,9 @@ class ScoreboardDialog(QDialog):
         h_label = self.lbl_preview.height()
 
         def draw_scoreboard_panel(painter, canvas_x, canvas_y, canvas_w, canvas_h):
-            """内部辅助：绘制自适应比分牌面板
-            canvas_x, canvas_y：绘制区域左上角
-            canvas_w, canvas_h：绘制区域宽高
+            """内部辅助: 绘制自适应比分牌面板
+            canvas_x, canvas_y: 绘制区域左上角
+            canvas_w, canvas_h: 绘制区域宽高
             """
             fw_base = int(canvas_h * 0.038)
             fs = max(12, int(fw_base * opts.scale))
@@ -286,7 +286,7 @@ class ScoreboardDialog(QDialog):
             total_h = cell_h * 2 + pad_outer * 2
             edge = int(canvas_h * 0.028)
 
-            # 标准锚点：基于绘制区域左上角 + 区域宽高计算
+            # 标准锚点: 基于绘制区域左上角 + 区域宽高计算
             if opts.position == "左上":
                 board_x = canvas_x + edge
                 board_y = canvas_y + edge
@@ -435,7 +435,7 @@ class MainWindow(QMainWindow):
         self.btn_select_out.setFocusPolicy(Qt.NoFocus)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
-        self.label_eta = QLabel("预估剩余：00:00")
+        self.label_eta = QLabel("预估剩余: 00:00")
         self.btn_render = QPushButton("开始渲染")
         self.btn_render.setFocusPolicy(Qt.NoFocus)
 
@@ -453,9 +453,9 @@ class MainWindow(QMainWindow):
         top_btn_layout = QHBoxLayout()
         self.btn_select_video = QPushButton("选择源视频")
         self.btn_select_video.setFocusPolicy(Qt.NoFocus)
-        self.btn_load_json = QPushButton("加载标记JSON")
+        self.btn_load_json = QPushButton("加载标记")
         self.btn_load_json.setFocusPolicy(Qt.NoFocus)
-        self.btn_save_json = QPushButton("保存标记JSON")
+        self.btn_save_json = QPushButton("保存标记")
         self.btn_save_json.setFocusPolicy(Qt.NoFocus)
         top_btn_layout.addWidget(self.btn_select_video)
         top_btn_layout.addWidget(self.btn_load_json)
@@ -469,9 +469,9 @@ class MainWindow(QMainWindow):
         self.edt_team_b = QLineEdit()
         self.edt_team_b.setPlaceholderText("B队名称(最多20字符)")
         self.edt_team_b.setText("B")
-        name_input_layout.addWidget(QLabel("A队："))
+        name_input_layout.addWidget(QLabel("A队: "))
         name_input_layout.addWidget(self.edt_team_a)
-        name_input_layout.addWidget(QLabel("B队："))
+        name_input_layout.addWidget(QLabel("B队: "))
         name_input_layout.addWidget(self.edt_team_b)
         right_v_layout.addLayout(name_input_layout)
 
@@ -488,7 +488,7 @@ class MainWindow(QMainWindow):
         right_v_layout.addLayout(btn_layout)
 
         status_layout = QHBoxLayout()
-        self.label_mark_status = QLabel("打点状态：等待按S / 点击【记录发球】")
+        self.label_mark_status = QLabel("打点状态: 等待按S / 点击[ 记录发球] ")
         self.label_score = QLabel(f"当前比分 A:{self.score_a} - B:{self.score_b}")
         status_layout.addWidget(self.label_mark_status)
         status_layout.addWidget(self.label_score)
@@ -525,7 +525,7 @@ class MainWindow(QMainWindow):
         right_v_layout.addLayout(undo_h_layout)
 
 
-        root_layout.addWidget(QLabel("控制台日志："))
+        root_layout.addWidget(QLabel("控制台日志: "))
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
         self.log_text.setFixedHeight(160)
@@ -577,15 +577,15 @@ class MainWindow(QMainWindow):
             return
 
         if not self._rate_set:
-            # 【仅一次】只在这里调用一次 setPlaybackRate
-            print(f"长按加速播放，倍速={rate:.2f}")
+            # [ 仅一次] 只在这里调用一次 setPlaybackRate
+            print(f"长按加速播放, 倍速={rate:.2f}")
             if self.hold_direction == -1:
                 self.media_player.setPlaybackRate(-rate)
             else:
                 self.media_player.setPlaybackRate(rate)
             self._rate_set = True
         else:
-            # 已经设置过倍速，只打印，不调用播放器API
+            # 已经设置过倍速, 只打印, 不调用播放器API
             print(f"长按保持倍速={rate:.2f}")
 
 
@@ -597,30 +597,30 @@ class MainWindow(QMainWindow):
 
     def record_serve(self):
         if not self.match:
-            self.log("请先加载视频！")
+            self.log("请先加载视频! ")
             return
         ts = self.get_current_play_second()
         if ts < self.last_dead_ts:
-            self.log(f"禁止：发球时间 {ts:.3f}s 早于上一回合死球时间 {self.last_dead_ts:.3f}s")
+            self.log(f"禁止: 发球时间 {ts:.3f}s 早于上一回合死球时间 {self.last_dead_ts:.3f}s")
             return
         self.temp_serve_ts = ts
-        self.label_mark_status.setText(f"打点状态：已记录发球 按1/2或点击得分按钮结束回合")
+        self.label_mark_status.setText(f"打点状态: 已记录发球 按1/2或点击得分按钮结束回合")
         self.log(f"记录发球 serve_ts: {ts:.3f} s")
 
     def create_round(self, winner: str):
         if not self.match:
-            self.log("请先加载视频！")
+            self.log("请先加载视频! ")
             return
         if self.temp_serve_ts is None:
-            self.log("请先按 S / 点击【记录发球】标记发球时间！")
+            self.log("请先按 S / 点击[ 记录发球] 标记发球时间! ")
             return
         end_ts = self.get_current_play_second()
         serve_ts = self.temp_serve_ts
         if end_ts <= serve_ts:
-            self.log(f"非法回合：终点{end_ts:.3f}s <= 发球{serve_ts:.3f}s")
+            self.log(f"非法回合: 终点{end_ts:.3f}s <= 发球{serve_ts:.3f}s")
             return
         if end_ts > self.video_total_sec:
-            self.log(f"非法回合：超出视频总时长 {self.video_total_sec:.3f}s")
+            self.log(f"非法回合: 超出视频总时长 {self.video_total_sec:.3f}s")
             return
 
         if winner == "A":
@@ -640,16 +640,16 @@ class MainWindow(QMainWindow):
         self.match.rounds.append(new_round)
         self.last_dead_ts = end_ts
         self.temp_serve_ts = None
-        self.label_mark_status.setText("打点状态：等待按S / 点击【记录发球】")
+        self.label_mark_status.setText("打点状态: 等待按S / 点击[ 记录发球] ")
         team_a = self.edt_team_a.text().strip()
         team_b = self.edt_team_b.text().strip()
         self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
         self.refresh_table()
-        self.log(f"新增回合[{rid}]：{serve_ts:.3f} ~ {end_ts:.3f}s，winner:{winner}，比分 {team_a}:{self.score_a} {team_b}:{self.score_b}")
+        self.log(f"新增回合[{rid}]: {serve_ts:.3f} ~ {end_ts:.3f}s, winner:{winner}, 比分 {team_a}:{self.score_a} {team_b}:{self.score_b}")
 
     def undo_last_round(self):
         if not self.match or len(self.match.rounds) == 0:
-            self.log("没有可撤销的回合！")
+            self.log("没有可撤销的回合! ")
             return
         removed = self.match.rounds.pop()
         if len(self.match.rounds) > 0:
@@ -665,7 +665,7 @@ class MainWindow(QMainWindow):
         team_a = self.edt_team_a.text().strip()
         team_b = self.edt_team_b.text().strip()
         self.label_score.setText(f"当前比分 {team_a}:{self.score_a} - {team_b}:{self.score_b}")
-        self.label_mark_status.setText("打点状态：等待按S / 点击【记录发球】")
+        self.label_mark_status.setText("打点状态: 等待按S / 点击[ 记录发球] ")
         self.refresh_table()
         self.log(f"撤销上一回合[{removed.round_id}]")
 
@@ -674,7 +674,7 @@ class MainWindow(QMainWindow):
         ret = QMessageBox.question(
             self,
             "确认清空",
-            "清空全部回合标记，队名还原为默认A、B，此操作不可撤销，是否继续？",
+            "清空全部回合标记, 队名还原为默认A, B, 此操作不可撤销, 是否继续? ",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No
         )
@@ -701,10 +701,10 @@ class MainWindow(QMainWindow):
         self.team_b = "B"
 
         # 更新状态文字和比分标签
-        self.label_mark_status.setText("打点状态：等待按 S / 点击【记录发球】")
-        self.label_score.setText(f"当前比分 {self.team_a}:0 - {self.team_b}:0")
+        self.label_mark_status.setText("打点状态: 等待按 S / 点击[ 记录发球] ")
+        self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
 
-        self.log("✅ 已清空全部标记，队名还原为 A / B")
+        self.log("✅ 已清空全部标记, 队名还原为 A / B")
 
     def on_table_cell_click(self, row, col):
         if col not in (1, 2):
@@ -731,18 +731,21 @@ class MainWindow(QMainWindow):
 
     def check_score_chain(self):
         prev_a, prev_b = 0, 0
-        for r in self.match.rounds:
+        for i, r in enumerate(self.match.rounds):
+            if i == 0:
+                prev_a, prev_b = r.score_a, r.score_b
+                continue
             da = r.score_a - prev_a
             db = r.score_b - prev_b
             if (da, db) == (1, 0):
                 if r.winner != "A":
-                    return False, f"回合[{r.round_id}]：A 加分但得分方标记为 {r.winner}"
+                    return False, f"回合[{r.round_id}]: A 加分但得分方标记为 {r.winner}"
             elif (da, db) == (0, 1):
                 if r.winner != "B":
-                    return False, f"回合[{r.round_id}]：B 加分但得分方标记为 {r.winner}"
+                    return False, f"回合[{r.round_id}]: B 加分但得分方标记为 {r.winner}"
             else:
-                return False, (f"回合[{r.round_id}]：比分从 {prev_a}:{prev_b} 变成 "
-                               f"{r.score_a}:{r.score_b}，单回合增量不合法")
+                return False, (f"回合[{r.round_id}]: 比分从 {prev_a}:{prev_b} 变成 "
+                               f"{r.score_a}:{r.score_b}, 单回合增量不合法")
             prev_a, prev_b = r.score_a, r.score_b
         return True, ""
 
@@ -750,7 +753,7 @@ class MainWindow(QMainWindow):
         if not self.match or len(self.match.rounds) == 0:
             return
         if col not in (4, 5):
-            self.log("只有 A队分数 / B队分数 两列可以修正，双击对应单元格")
+            self.log("只有 A队分数 / B队分数 两列可以修正, 双击对应单元格")
             return
         if row < 0 or row >= len(self.match.rounds):
             return
@@ -764,9 +767,9 @@ class MainWindow(QMainWindow):
 
         new_val, ok = QInputDialog.getInt(
             self, "修正比分",
-            f"回合 {cur_round.round_id} 的 {team_name} 分数（当前 {old_val}）：\n"
-            f"确认后，全部 {len(self.match.rounds)} 条记录会同步平移，\n"
-            f"每回合的得分增量保持不变。",
+            f"回合 {cur_round.round_id} 的 {team_name} 分数( 当前 {old_val}) : \n"
+            f"确认后, 全部 {len(self.match.rounds)} 条记录会同步平移, \n"
+            f"每回合的得分增量保持不变. ",
             old_val, 0, 99, 1
         )
         if not ok:
@@ -775,13 +778,13 @@ class MainWindow(QMainWindow):
 
         delta = new_val - old_val
         if delta == 0:
-            self.log("分数未变化，取消修正")
+            self.log("分数未变化, 取消修正")
             self.setFocus()
             return
 
         for rr in self.match.rounds:
             if getattr(rr, field) + delta < 0:
-                self.log(f"修正失败：整体平移 {delta:+d} 后，回合[{rr.round_id}] 的 {team_name} 分数会变成负数")
+                self.log(f"修正失败: 整体平移 {delta:+d} 后, 回合[{rr.round_id}] 的 {team_name} 分数会变成负数")
                 self.setFocus()
                 return
 
@@ -791,20 +794,18 @@ class MainWindow(QMainWindow):
         last = self.match.rounds[-1]
         self.score_a = last.score_a
         self.score_b = last.score_b
-        team_a = self.edt_team_a.text().strip()
-        team_b = self.edt_team_b.text().strip()
-        self.label_score.setText(f"当前比分 {team_a}:{self.score_a} - {team_b}:{self.score_b}")
+        self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
 
         self.refresh_table()
         self.table.scrollToItem(self.table.item(row, 0))
-        self.log(f"修正比分：回合[{cur_round.round_id}] {team_name} {old_val} → {new_val}，"
+        self.log(f"修正比分: 回合[{cur_round.round_id}] {team_name} {old_val} → {new_val}, "
                  f"全部 {len(self.match.rounds)} 条记录同步{'加' if delta > 0 else '减'} {abs(delta)} 分")
 
         ok_chain, msg = self.check_score_chain()
         if ok_chain:
-            self.log("得分链校验通过：每回合均为单方 +1 分")
+            self.log("得分链校验通过: 每回合均为单方 +1 分")
         else:
-            self.log(f"注意：得分链存在异常 —— {msg}")
+            self.log(f"注意: 得分链存在异常 —— {msg}")
         self.setFocus()
 
     def keyPressEvent(self, event):
@@ -871,10 +872,8 @@ class MainWindow(QMainWindow):
         self.score_a = 0
         self.score_b = 0
         self.last_dead_ts = 0.0
-        self.label_mark_status.setText("打点状态：等待按S / 点击【记录发球】")
-        team_a = self.edt_team_a.text().strip()
-        team_b = self.edt_team_b.text().strip()
-        self.label_score.setText(f"当前比分 {team_a}:{self.score_a} - {team_b}:{self.score_b}")
+        self.label_mark_status.setText("打点状态: 等待按S / 点击[ 记录发球] ")
+        self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
         self.log(f"已加载源视频: {fp}")
         self.refresh_table()
         QTimer.singleShot(50, self.video_widget.update)
@@ -926,16 +925,14 @@ class MainWindow(QMainWindow):
             self.score_a = 0
             self.score_b = 0
             self.last_dead_ts = 0.0
-        self.label_mark_status.setText("打点状态：等待按S / 点击【记录发球】")
-        team_a = self.edt_team_a.text().strip()
-        team_b = self.edt_team_b.text().strip()
-        self.label_score.setText(f"当前比分 {team_a}:{self.score_a} - {team_b}:{self.score_b}")
-        self.log(f"加载json成功，视频路径：{self.match.video_path}")
+        self.label_mark_status.setText("打点状态: 等待按S / 点击[ 记录发球] ")
+        self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
+        self.log(f"加载json成功, 视频路径: {self.match.video_path}")
         self.refresh_table()
 
     def on_save_json(self):
         if not self.match:
-            self.log("请先加载视频或标记！")
+            self.log("请先加载视频或标记! ")
             return
         self.match.team_a_name = self.edt_team_a.text().strip()
         self.match.team_b_name = self.edt_team_b.text().strip()
@@ -975,14 +972,14 @@ class MainWindow(QMainWindow):
 
     def on_render(self):
         if not self.clip_svc:
-            self.log("请先加载视频/标记json！")
+            self.log("请先加载视频/标记json! ")
             return
         if not self.match or len(self.match.rounds) == 0:
-            self.log("还没有任何回合记录，无法渲染")
+            self.log("还没有任何回合记录, 无法渲染")
             return
         out_path = self.edt_out.text().strip()
         if not out_path:
-            self.log("请选择输出路径！")
+            self.log("请选择输出路径! ")
             return
         video_path = self.match.video_path
         team_a = self.edt_team_a.text().strip() or "A队"
@@ -996,11 +993,11 @@ class MainWindow(QMainWindow):
             return
         opts = dlg.get_options()
 
-        self.log("开始渲染...（精确滤镜剪辑后烧录记分牌）" if opts.enabled
-             else "开始渲染...（精确滤镜剪辑，不启用记分牌）")
+        self.log("开始渲染...( 剪辑+烧录记分牌) " if opts.enabled
+             else "开始渲染...")
         self.btn_render.setEnabled(False)
         self.progress_bar.setValue(0)
-        self.label_eta.setText("预估剩余：计算中...")
+        self.label_eta.setText("预估剩余: 计算中...")
 
         self.export_thread = ExportThread(
             self.clip_svc, self.match, opts, out_path,
@@ -1012,16 +1009,16 @@ class MainWindow(QMainWindow):
 
     def on_progress_update(self, pct: int, eta_text: str):
         self.progress_bar.setValue(pct)
-        self.label_eta.setText(f"预估剩余：{eta_text}")
+        self.label_eta.setText(f"预估剩余: {eta_text}")
 
     def on_render_done(self, ok: bool, msg: str):
         self.log(msg)
         self.btn_render.setEnabled(True)
         if ok:
             self.progress_bar.setValue(100)
-            self.label_eta.setText("预估剩余：00:00")
+            self.label_eta.setText("预估剩余: 00:00")
         else:
-            self.label_eta.setText("预估剩余：--:--")
+            self.label_eta.setText("预估剩余: --:--")
 
 
 if __name__ == "__main__":

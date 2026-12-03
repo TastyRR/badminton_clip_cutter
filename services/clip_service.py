@@ -147,7 +147,7 @@ class ClipService:
     def render(self, output_path: str, stream_copy: bool = True, crf: int = 23) -> Tuple[bool, str]:
         """Render frame-accurate trimmed segments; filter output always requires re-encoding."""
         if not self.src_video.exists():
-            return False, f"源视频不存在：{self.src_video}"
+            return False, f"源视频不存在: {self.src_video}"
 
         valid_rounds = self.get_valid_rounds()
         if not valid_rounds:
@@ -156,17 +156,17 @@ class ClipService:
         try:
             ok, encoder, detail = self._run_render(output_path, valid_rounds, crf)
         except (OSError, RuntimeError) as exc:
-            return False, f"剪辑失败：{exc}"
+            return False, f"剪辑失败: {exc}"
         if not ok:
-            return False, f"剪辑失败：{detail}"
-        fallback_note = "（NVENC不可用，已回退CPU编码）" if encoder == "libx264" else "（NVIDIA NVENC）"
-        return True, f"渲染完成{fallback_note}，输出：{output_path}"
+            return False, f"剪辑失败: {detail}"
+        fallback_note = "( NVENC不可用, 已回退CPU编码) " if encoder == "libx264" else "( NVIDIA NVENC) "
+        return True, f"渲染完成{fallback_note}, 输出: {output_path}"
 
     def render_with_progress(self, output_path: str, stream_copy: bool = True, crf: int = 23,
                              total_dur: float = 0, progress_callback=None) -> Tuple[bool, str]:
         """Render filtered segments with progress; stream_copy remains only for API compatibility."""
         if not self.src_video.exists():
-            return False, f"源视频不存在：{self.src_video}"
+            return False, f"源视频不存在: {self.src_video}"
 
         valid_rounds = self.get_valid_rounds()
         if not valid_rounds:
@@ -177,18 +177,18 @@ class ClipService:
                 output_path, valid_rounds, crf, progress_callback
             )
         except (OSError, RuntimeError) as exc:
-            return False, f"剪辑失败：{exc}"
+            return False, f"剪辑失败: {exc}"
         if not ok:
-            return False, f"剪辑失败：{detail}"
-        fallback_note = "（NVENC不可用，已回退CPU编码）" if encoder == "libx264" else "（NVIDIA NVENC）"
-        return True, f"渲染完成{fallback_note}，输出：{output_path}"
+            return False, f"剪辑失败: {detail}"
+        fallback_note = "( NVENC不可用, 已回退CPU编码) " if encoder == "libx264" else "( NVIDIA NVENC) "
+        return True, f"渲染完成{fallback_note}, 输出: {output_path}"
 
     def burn_scoreboard(self, src_video: str, output_path: str, png_path: str,
                         overlay_x: int = 10, overlay_y: int = 10,
                         crf: int = 23, progress_callback=None) -> Tuple[bool, str]:
         """
         给已拼接好的视频叠加记分牌png overlay
-        强制重编码，不支持stream copy
+        强制重编码, 不支持stream copy
         """
         cmd = [
             FFMPEG_EXE,
@@ -205,8 +205,8 @@ class ClipService:
         if progress_callback is None:
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if proc.returncode != 0:
-                return False, f"记分牌烧录失败：{proc.stderr}"
-            return True, f"记分牌烧录完成：{output_path}"
+                return False, f"记分牌烧录失败: {proc.stderr}"
+            return True, f"记分牌烧录完成: {output_path}"
         else:
             proc = subprocess.Popen(
                 cmd,
@@ -223,4 +223,4 @@ class ClipService:
             ret = proc.wait()
             if ret != 0:
                 return False, f"记分牌烧录失败, ffmpeg返回码: {ret}"
-            return True, f"记分牌烧录完成：{output_path}"
+            return True, f"记分牌烧录完成: {output_path}"

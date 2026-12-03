@@ -16,7 +16,7 @@ def main():
             match = MatchInfo.load(fp)
             svc = MatchService(match)
             clip_svc = ClipService(match)
-            print(f"已加载，视频路径:{match.video_path}")
+            print(f"已加载, 视频路径:{match.video_path}")
             continue
         if cmd == "render":
             out = input("输出mp4路径:")

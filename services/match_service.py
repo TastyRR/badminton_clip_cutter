@@ -7,7 +7,7 @@ class MatchService:
 
     def add_mark(self, mark_type: MarkType, ts: float) -> Tuple[bool, str]:
         """
-        添加标记,自动校验顺序、自动配对回合、更新比分
+        添加标记,自动校验顺序, 自动配对回合, 更新比分
         返回 (ok, msg)
         """
         marks = self.match.marks
@@ -55,7 +55,7 @@ class MatchService:
         return True, "标记添加成功"
 
     def undo_last_mark(self) -> Tuple[bool, str]:
-        """撤销最后一条标记,回滚回合、回滚比分"""
+        """撤销最后一条标记,回滚回合, 回滚比分"""
         marks = self.match.marks
         if not marks:
             return False, "无标记可撤销"

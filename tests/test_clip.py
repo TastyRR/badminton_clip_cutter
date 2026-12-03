@@ -7,7 +7,7 @@ from models.match import MatchInfo, Round
 
 @pytest.fixture
 def sample_match_for_clip():
-    """构造一个预置回合的Match，不绑定真实视频文件"""
+    """构造一个预置回合的Match, 不绑定真实视频文件"""
     return MatchInfo(
         team_a_name="主队",
         team_b_name="客队",
@@ -15,7 +15,7 @@ def sample_match_for_clip():
         rounds=[
             Round(round_id=1, serve_ts=10.0, end_ts=15.0, winner="A", score_a=1, score_b=0),
             Round(round_id=2, serve_ts=20.0, end_ts=22.0, winner="B", score_a=1, score_b=1),
-            # 非法回合：时长太短，render阶段过滤
+            # 非法回合: 时长太短, render阶段过滤
             Round(round_id=3, serve_ts=30.0, end_ts=30.05, winner="A", score_a=2, score_b=1),
         ]
     )
@@ -112,7 +112,7 @@ def test_render_uses_cpu_fallback_message(mocker, sample_match_for_clip):
 
 
 def test_render_source_not_exist():
-    # 不mock Path.exists，自然触发文件不存在分支
+    # 不mock Path.exists, 自然触发文件不存在分支
     bad_match = MatchInfo(team_a_name="A", team_b_name="B", video_path="/fake/notexist.mp4", rounds=[])
     svc = ClipService(bad_match)
     ok, msg = svc.render("out.mp4")
