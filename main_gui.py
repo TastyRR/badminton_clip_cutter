@@ -1,5 +1,6 @@
+from datetime import date
 import sys
-import re
+import time
 import os
 import subprocess
 from pathlib import Path
@@ -15,7 +16,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from models.match import MatchInfo, Round
 from services.clip_service import ClipService
 from services.scoreboard import (ScoreboardOptions, POSITIONS, QUALITY_CRF, TMP_DIR, FFMPEG_EXE,
-                                 build_ass, burn_subtitles, probe_size)
+                                 burn_overlay_video, probe_size)
 
 
 class ExportThread(QThread):
@@ -49,8 +50,6 @@ class ExportThread(QThread):
         out_dir = os.path.dirname(os.path.abspath(self.out_path)) or "."
         base = os.path.splitext(os.path.basename(self.out_path))[0]
         clean_path = os.path.join(out_dir, f"__clean_{base}.mp4")
-        ass_name = "__scoreboard.ass"
-        ass_path = os.path.join(out_dir, ass_name)
         try:
             if not self.opts.enabled:
                 ok, msg = self.clip_svc.render_with_progress(
@@ -71,26 +70,34 @@ class ExportThread(QThread):
                 return
 
             w, h = probe_size(clean_path)
-            ass = build_ass(self.match, self.opts, w, h, self.total,
-                            self.team_a, self.team_b)
-            with open(ass_path, "w", encoding="utf-8") as f:
-                f.write(ass)
-
             crf = QUALITY_CRF.get(self.opts.quality, 23)
-            ok, msg = burn_subtitles(
-                clean_path, self.out_path, ass_name, crf,
-                total_dur=self.total, progress_cb=self._p2, cwd=out_dir
+
+            # ========== B方案入口：替换原来build_ass + burn_subtitles ==========
+            ok, msg = burn_overlay_video(
+                clean_video=clean_path,
+                out_video=self.out_path,
+                match=self.match,
+                total_dur=self.total,
+                opts=self.opts,
+                width=w,
+                height=h,
+                team_a=self.team_a,
+                team_b=self.team_b,
+                crf=crf,
+                progress_cb=self._p2,
+                cwd=out_dir
             )
             self.finished_signal.emit(ok, msg if ok else f"导出失败：{msg}")
+
         except Exception as e:
             self.finished_signal.emit(False, f"异常：{str(e)}")
         finally:
-            for p in (clean_path, ass_path):
-                try:
-                    if os.path.exists(p):
-                        os.remove(p)
-                except Exception:
-                    pass
+            # 只清理clean视频，png临时文件已经在burn_overlay_video内部自动清理
+            try:
+                if os.path.exists(clean_path):
+                    os.remove(clean_path)
+            except Exception:
+                pass
 
 
 class ScoreboardDialog(QDialog):
@@ -148,12 +155,13 @@ class ScoreboardDialog(QDialog):
         self.sld_size.setFocusPolicy(Qt.NoFocus)
         g.addWidget(self.sld_size)
 
-        g.addWidget(QLabel("记分牌透明度（黑色底）"))
-        self.sld_opacity = QSlider(Qt.Horizontal)
-        self.sld_opacity.setRange(5, 100)
-        self.sld_opacity.setValue(70)
-        self.sld_opacity.setFocusPolicy(Qt.NoFocus)
-        g.addWidget(self.sld_opacity)
+        # ========== 移除透明度滑块，这一块删掉了 ==========
+        # g.addWidget(QLabel("记分牌透明度（黑色底）"))
+        # self.sld_opacity = QSlider(Qt.Horizontal)
+        # self.sld_opacity.setRange(5, 100)
+        # self.sld_opacity.setValue(70)
+        # self.sld_opacity.setFocusPolicy(Qt.NoFocus)
+        # g.addWidget(self.sld_opacity)
 
         g.addWidget(QLabel("视频质量"))
         self.cmb_quality = QComboBox()
@@ -165,7 +173,7 @@ class ScoreboardDialog(QDialog):
         right.addWidget(self.grp)
         right.addStretch(1)
 
-        self.tip = QLabel("提示：带记分牌版本需要二次编码，耗时较长\n⚠ 弹窗预览为模拟效果，最终效果以输出视频为准\n队名最大20字符")
+        self.tip = QLabel("提示：带记分牌版本需要二次编码，耗时较长\n⚠ 预览为模拟效果，底板固定纯黑不透明，最终效果以输出视频为准\n队名最大20字符")
         self.tip.setStyleSheet("color:#888;")
         right.addWidget(self.tip)
 
@@ -182,7 +190,8 @@ class ScoreboardDialog(QDialog):
         self.chk_enabled.toggled.connect(self.render_preview)
         self.pos_group.buttonClicked.connect(self.render_preview)
         self.sld_size.valueChanged.connect(self.render_preview)
-        self.sld_opacity.valueChanged.connect(self.render_preview)
+        # 删掉透明度滑块信号绑定
+        # self.sld_opacity.valueChanged.connect(self.render_preview)
 
         self._on_enabled(True)
         QTimer.singleShot(0, self.load_background_frame)
@@ -197,11 +206,12 @@ class ScoreboardDialog(QDialog):
             if rb.isChecked():
                 pos = name
                 break
+        # 固定 opacity=100，不再读取滑块
         return ScoreboardOptions(
             enabled=self.chk_enabled.isChecked(),
             position=pos,
             scale=self.sld_size.value() / 60.0,
-            opacity=self.sld_opacity.value(),
+            opacity=100,
             quality=self.cmb_quality.currentText(),
         )
 
@@ -248,6 +258,70 @@ class ScoreboardDialog(QDialog):
         w_label = self.lbl_preview.width()
         h_label = self.lbl_preview.height()
 
+        def draw_scoreboard_panel(painter, canvas_x, canvas_y, canvas_w, canvas_h):
+            """内部辅助：绘制自适应比分牌面板
+            canvas_x, canvas_y：绘制区域左上角
+            canvas_w, canvas_h：绘制区域宽高
+            """
+            fw_base = int(canvas_h * 0.038)
+            fs = max(12, int(fw_base * opts.scale))
+            font = QFont("Microsoft YaHei", fs)
+            font.setBold(True)
+            painter.setFont(font)
+
+            ta = self.team_a[:20]
+            tb = self.team_b[:20]
+
+            th = fs
+            pad_outer = int(fs * 0.45)
+            pad_inner = int(fs * 0.3)
+
+            metrics = QFontMetrics(painter.font())
+            ta_w = metrics.boundingRect(ta).width()
+            tb_w = metrics.boundingRect(tb).width()
+            col_name_w = max(ta_w, tb_w)
+            col_score_w = metrics.boundingRect("00").width()
+            cell_h = max(th + 16, int(fs * 1.7))
+
+            total_w = col_name_w + pad_inner + col_score_w + pad_outer * 2
+            total_h = cell_h * 2 + pad_outer * 2
+            edge = int(canvas_h * 0.028)
+
+            # 标准锚点：基于绘制区域左上角 + 区域宽高计算
+            if opts.position == "左上":
+                board_x = canvas_x + edge
+                board_y = canvas_y + edge
+            elif opts.position == "右上":
+                board_x = canvas_x + canvas_w - total_w - edge
+                board_y = canvas_y + edge
+            elif opts.position == "左下":
+                board_x = canvas_x + edge
+                board_y = canvas_y + canvas_h - total_h - edge
+            else:  # 右下
+                board_x = canvas_x + canvas_w - total_w - edge
+                board_y = canvas_y + canvas_h - total_h - edge
+
+            alpha = 255
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawRoundedRect(board_x, board_y, total_w, total_h, 4, 4)
+
+            t_a_name_x = board_x + pad_outer
+            t_a_name_y = board_y + pad_outer
+            t_a_score_x = board_x + pad_outer + col_name_w + pad_inner
+            t_a_score_y = board_y + pad_outer
+
+            t_b_name_x = board_x + pad_outer
+            t_b_name_y = board_y + pad_outer + cell_h
+            t_b_score_x = board_x + pad_outer + col_name_w + pad_inner
+            t_b_score_y = board_y + pad_outer + cell_h
+
+            painter.setPen(QColor(255, 255, 255))
+            painter.drawText(t_a_name_x, t_a_name_y, col_name_w, cell_h, Qt.AlignLeft | Qt.AlignVCenter, ta)
+            painter.drawText(t_a_score_x, t_a_score_y, col_score_w, cell_h, Qt.AlignRight | Qt.AlignVCenter, "0")
+            painter.drawText(t_b_name_x, t_b_name_y, col_name_w, cell_h, Qt.AlignLeft | Qt.AlignVCenter, tb)
+            painter.drawText(t_b_score_x, t_b_score_y, col_score_w, cell_h, Qt.AlignRight | Qt.AlignVCenter, "0")
+
         if self.bg_pix is None or self.bg_pix.isNull():
             out_pix = QPixmap(w_label, h_label)
             out_pix.fill(QColor("#141414"))
@@ -269,55 +343,7 @@ class ScoreboardDialog(QDialog):
             painter.drawLine(x0 + m, y0 + h_canvas // 2, x0 + w_canvas - m, y0 + h_canvas // 2)
 
             if opts.enabled:
-                fw_base = int(h_canvas * 0.042)
-                fs = max(12, int(fw_base * opts.scale))
-                font = QFont("Microsoft YaHei", fs)
-                font.setBold(True)
-                painter.setFont(font)
-
-                ta = self.team_a[:20]
-                tb = self.team_b[:20]
-
-                th = fs
-                leading = max(6, int(fs * 0.22))
-                pad_outer = int(fs * 0.6)
-                col_name_w = int(fs * 13)
-                col_score_w = int(fs * 4)
-                cell_h = th + leading
-
-                total_w = col_name_w + col_score_w + pad_outer * 2
-                total_h = cell_h * 2 + pad_outer * 2
-                edge = int(h_canvas * 0.028)
-
-                if opts.position == "左上":
-                    board_x, board_y = x0 + edge, y0 + edge
-                elif opts.position == "右上":
-                    board_x, board_y = x0 + w_canvas - total_w - edge, y0 + edge
-                elif opts.position == "左下":
-                    board_x, board_y = x0 + edge, y0 + h_canvas - total_h - edge
-                else:
-                    board_x, board_y = x0 + w_canvas - total_w - edge, y0 + h_canvas - total_h - edge
-
-                alpha = int(255 * opts.opacity / 100)
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor(0,0,0,alpha))
-                painter.drawRoundedRect(board_x, board_y, total_w, total_h,4,4)
-
-                t_a_name_x = board_x + pad_outer
-                t_a_name_y = board_y + pad_outer
-                t_a_score_x = board_x + pad_outer + col_name_w
-                t_a_score_y = board_y + pad_outer
-
-                t_b_name_x = board_x + pad_outer
-                t_b_name_y = board_y + pad_outer + cell_h
-                t_b_score_x = board_x + pad_outer + col_name_w
-                t_b_score_y = board_y + pad_outer + cell_h
-
-                painter.setPen(QColor(255,255,255))
-                painter.drawText(t_a_name_x, t_a_name_y, col_name_w, th, Qt.AlignLeft | Qt.AlignVCenter, ta)
-                painter.drawText(t_a_score_x, t_a_score_y, col_score_w, th, Qt.AlignRight | Qt.AlignVCenter, "0")
-                painter.drawText(t_b_name_x, t_b_name_y, col_name_w, th, Qt.AlignLeft | Qt.AlignVCenter, tb)
-                painter.drawText(t_b_score_x, t_b_score_y, col_score_w, th, Qt.AlignRight | Qt.AlignVCenter, "0")
+                draw_scoreboard_panel(painter, x0, y0, w_canvas, h_canvas)
             painter.end()
             self.lbl_preview.setPixmap(out_pix)
             return
@@ -326,58 +352,10 @@ class ScoreboardDialog(QDialog):
         out_pix = QPixmap(scaled_bg.size())
         out_pix.fill(Qt.transparent)
         painter = QPainter(out_pix)
-        painter.drawPixmap(0,0, scaled_bg)
+        painter.drawPixmap(0, 0, scaled_bg)
 
         if opts.enabled:
-            fw_base = int(scaled_bg.height() * 0.042)
-            fs = max(12, int(fw_base * opts.scale))
-            font = QFont("Microsoft YaHei", fs)
-            font.setBold(True)
-            painter.setFont(font)
-
-            ta = self.team_a[:20]
-            tb = self.team_b[:20]
-
-            th = fs
-            leading = max(6, int(fs * 0.22))
-            pad_outer = int(fs * 0.6)
-            col_name_w = int(fs * 13)
-            col_score_w = int(fs * 4)
-            cell_h = th + leading
-
-            total_w = col_name_w + col_score_w + pad_outer * 2
-            total_h = cell_h * 2 + pad_outer * 2
-            edge = int(scaled_bg.height()*0.028)
-
-            if opts.position == "左上":
-                board_x, board_y = edge, edge
-            elif opts.position == "右上":
-                board_x, board_y = scaled_bg.width() - total_w - edge, edge
-            elif opts.position == "左下":
-                board_x, board_y = edge, scaled_bg.height() - total_h - edge
-            else:
-                board_x, board_y = scaled_bg.width() - total_w - edge, scaled_bg.height() - total_h - edge
-
-            alpha = int(255 * opts.opacity / 100)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(0,0,0,alpha))
-            painter.drawRoundedRect(board_x, board_y, total_w, total_h,4,4)
-
-            t_a_name_x = board_x + pad_outer
-            t_a_name_y = board_y + pad_outer
-            t_a_score_x = board_x + pad_outer + col_name_w
-            t_a_score_y = board_y + pad_outer
-
-            t_b_name_x = board_x + pad_outer
-            t_b_name_y = board_y + pad_outer + cell_h
-            t_b_score_x = board_x + pad_outer + col_name_w
-            t_b_score_y = board_y + pad_outer + cell_h
-
-            painter.setPen(QColor(255,255,255))
-            painter.drawText(t_a_name_x, t_a_name_y, col_name_w, th, Qt.AlignLeft | Qt.AlignVCenter, ta)
-            painter.drawText(t_a_score_x, t_a_score_y, col_score_w, th, Qt.AlignRight | Qt.AlignVCenter, "0")
-            painter.drawText(t_b_name_x, t_b_name_y, col_name_w, th, Qt.AlignLeft | Qt.AlignVCenter, tb)
-            painter.drawText(t_b_score_x, t_b_score_y, col_score_w, th, Qt.AlignRight | Qt.AlignVCenter, "0")
+            draw_scoreboard_panel(painter, 0, 0, scaled_bg.width(), scaled_bg.height())
         painter.end()
         self.lbl_preview.setPixmap(out_pix)
 
@@ -411,6 +389,9 @@ class MainWindow(QMainWindow):
         self.hold_direction = 0
         self.hold_start_time = 0
         self.accelerate_threshold_ms = 300
+        self.base_rate = 2.0
+        self.max_rate = 4.0
+        self._rate_set = False
 
         self.media_player = QMediaPlayer()
         self.audio_out = QAudioOutput()
@@ -529,9 +510,21 @@ class MainWindow(QMainWindow):
         self.table.cellDoubleClicked.connect(self.on_table_cell_double_click)
         right_v_layout.addWidget(self.table, stretch=1)
 
+        # 撤销 + 清空 横向布局
+        undo_h_layout = QHBoxLayout()
+        undo_h_layout.setSpacing(6)
+        undo_h_layout.setContentsMargins(0,0,0,0)
+
         self.btn_undo_last = QPushButton("撤销上一回合")
         self.btn_undo_last.setFocusPolicy(Qt.NoFocus)
-        right_v_layout.addWidget(self.btn_undo_last)
+        self.btn_clear_all = QPushButton("清空标记")
+        self.btn_clear_all.setFocusPolicy(Qt.NoFocus)
+        self.btn_clear_all.setStyleSheet("color:#c0392b;")
+
+        undo_h_layout.addWidget(self.btn_undo_last)
+        undo_h_layout.addWidget(self.btn_clear_all)
+        right_v_layout.addLayout(undo_h_layout)
+
 
         root_layout.addWidget(QLabel("控制台日志："))
         self.log_text = QTextEdit()
@@ -553,6 +546,7 @@ class MainWindow(QMainWindow):
         self.btn_score_a.clicked.connect(lambda: self.create_round("A"))
         self.btn_score_b.clicked.connect(lambda: self.create_round("B"))
         self.btn_undo_last.clicked.connect(self.undo_last_round)
+        self.btn_clear_all.clicked.connect(self.clear_all_marks)
 
         self.setFocusPolicy(Qt.StrongFocus)
 
@@ -570,11 +564,32 @@ class MainWindow(QMainWindow):
         self.media_player.setPosition(int(new_ts * 1000))
 
     def on_key_hold_tick(self):
-        import time
-        now_ms = time.time() * 1000
-        if now_ms - self.hold_start_time > self.accelerate_threshold_ms:
-            self.current_step = min(self.max_step, self.current_step * 1.25)
-        self.seek_by_second(self.hold_direction * self.current_step)
+        now = time.time() * 1000
+        held_ms = now - self.hold_start_time
+        print(f"[tick] direction={self.hold_direction}, held={held_ms}")
+        rate = self.base_rate   # 提前定义rate
+        if self.hold_direction == 0:
+            self.key_hold_timer.stop()
+            self._rate_set = False
+            return
+
+        if held_ms < self.accelerate_threshold_ms:
+            self._rate_set = False
+            return
+
+        if not self._rate_set:
+            # 【仅一次】只在这里调用一次 setPlaybackRate
+            print(f"长按加速播放，倍速={rate:.2f}")
+            if self.hold_direction == -1:
+                self.media_player.setPlaybackRate(-rate)
+            else:
+                self.media_player.setPlaybackRate(rate)
+            self._rate_set = True
+        else:
+            # 已经设置过倍速，只打印，不调用播放器API
+            print(f"长按保持倍速={rate:.2f}")
+
+
 
     def get_next_round_id(self):
         if not self.match or len(self.match.rounds) == 0:
@@ -590,7 +605,7 @@ class MainWindow(QMainWindow):
             self.log(f"禁止：发球时间 {ts:.3f}s 早于上一回合死球时间 {self.last_dead_ts:.3f}s")
             return
         self.temp_serve_ts = ts
-        self.label_mark_status.setText(f"打点状态：已记录发球 {ts:.3f}s，按1/2或点击得分按钮结束回合")
+        self.label_mark_status.setText(f"打点状态：已记录发球 按1/2或点击得分按钮结束回合")
         self.log(f"记录发球 serve_ts: {ts:.3f} s")
 
     def create_round(self, winner: str):
@@ -629,7 +644,7 @@ class MainWindow(QMainWindow):
         self.label_mark_status.setText("打点状态：等待按S / 点击【记录发球】")
         team_a = self.edt_team_a.text().strip()
         team_b = self.edt_team_b.text().strip()
-        self.label_score.setText(f"当前比分 {team_a}:{self.score_a} - {team_b}:{self.score_b}")
+        self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
         self.refresh_table()
         self.log(f"新增回合[{rid}]：{serve_ts:.3f} ~ {end_ts:.3f}s，winner:{winner}，比分 {team_a}:{self.score_a} {team_b}:{self.score_b}")
 
@@ -654,6 +669,43 @@ class MainWindow(QMainWindow):
         self.label_mark_status.setText("打点状态：等待按S / 点击【记录发球】")
         self.refresh_table()
         self.log(f"撤销上一回合[{removed.round_id}]")
+
+    def clear_all_marks(self):
+        from PySide6.QtWidgets import QMessageBox
+        ret = QMessageBox.question(
+            self,
+            "确认清空",
+            "清空全部回合标记，队名还原为默认A、B，此操作不可撤销，是否继续？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No
+        )
+        if ret != QMessageBox.Yes:
+            return
+
+        # 清空match以及clip服务
+        self.match = None
+        self.clip_svc = None
+
+        # 打点状态重置
+        self.temp_serve_ts = None
+        self.score_a = 0
+        self.score_b = 0
+        self.last_dead_ts = 0.0
+
+        # 清空表格
+        self.table.setRowCount(0)
+
+        # 队名还原默认A/B
+        self.edt_team_a.setText("A")
+        self.edt_team_b.setText("B")
+        self.team_a = "A"
+        self.team_b = "B"
+
+        # 更新状态文字和比分标签
+        self.label_mark_status.setText("打点状态：等待按 S / 点击【记录发球】")
+        self.label_score.setText(f"当前比分 {self.team_a}:0 - {self.team_b}:0")
+
+        self.log("✅ 已清空全部标记，队名还原为 A / B")
 
     def on_table_cell_click(self, row, col):
         if col not in (1, 2):
@@ -760,7 +812,7 @@ class MainWindow(QMainWindow):
         key = event.key()
         if event.isAutoRepeat():
             return super().keyPressEvent(event)
-        import time
+        
         if key == Qt.Key_Space:
             self.on_play_pause()
             event.accept()
@@ -800,7 +852,8 @@ class MainWindow(QMainWindow):
         if key in (Qt.Key_Left, Qt.Key_Right):
             self.key_hold_timer.stop()
             self.hold_direction = 0
-            self.current_step = self.base_step
+            self.media_player.setPlaybackRate(1.0)
+            self._rate_set = False
         super().keyReleaseEvent(event)
 
     def on_select_video(self):
@@ -854,7 +907,7 @@ class MainWindow(QMainWindow):
         return f"{m:02d}:{s:02d}"
 
     def on_load_json(self):
-        fp, _ = QFileDialog.getOpenFileName(self, "加载标记json", "", "JSON (*.json)")
+        fp, _ = QFileDialog.getOpenFileName(self, "加载标记", "", "JSON (*.json)")
         if not fp:
             return
         self.match = MatchInfo.load(fp)
@@ -887,14 +940,14 @@ class MainWindow(QMainWindow):
             return
         self.match.team_a_name = self.edt_team_a.text().strip()
         self.match.team_b_name = self.edt_team_b.text().strip()
-        fp, _ = QFileDialog.getSaveFileName(self, "保存标记json", "", "JSON (*.json)")
+        fp, _ = QFileDialog.getSaveFileName(self, "保存标记", f"{self.match.team_a_name}_{self.match.team_b_name}_{date.today()}.json", "JSON (*.json)")
         if not fp:
             return
         self.match.save(fp)
         self.log(f"标记已保存至 {fp}")
 
     def on_select_out(self):
-        fp, _ = QFileDialog.getSaveFileName(self, "输出视频", "", "MP4 (*.mp4)")
+        fp, _ = QFileDialog.getSaveFileName(self, "输出视频", f"{self.match.team_a_name}_{self.match.team_b_name}_{date.today()}.mp4", "MP4 (*.mp4)")
         if fp:
             self.edt_out.setText(fp)
 

@@ -1,10 +1,10 @@
-"""记分牌叠加服务：生成 ASS 字幕 + 二次编码烧录"""
 import os
 import re
 import subprocess
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
 
 BASE_DIR = Path(__file__).parent.parent
 FFMPEG_EXE = BASE_DIR / "bin" / "ffmpeg.exe"
@@ -25,14 +25,6 @@ class ScoreboardOptions:
     quality: str = "高"
 
 
-def ass_time(t: float) -> str:
-    t = max(0.0, t)
-    h = int(t // 3600)
-    m = int((t % 3600) // 60)
-    s = t % 60
-    return f"{h:01d}:{m:02d}:{s:05.2f}"
-
-
 def probe_size(video_path: str, ffmpeg: str | Path = FFMPEG_EXE) -> tuple[int, int]:
     ffmpeg_path = Path(ffmpeg)
     ffprobe = ffmpeg_path.with_name("ffprobe.exe")
@@ -50,134 +42,194 @@ def probe_size(video_path: str, ffmpeg: str | Path = FFMPEG_EXE) -> tuple[int, i
     return 1920, 1080
 
 
-def build_ass(match, opts: ScoreboardOptions, width: int, height: int, total_dur: float, team_a: str, team_b: str) -> str:
-    lines = []
-    # 收集所有回合时间轴
-    timeline = []
-    sa, sb = 0, 0
-    for r in match.rounds:
-        timeline.append((r.serve_ts, r.end_ts, r.score_a, r.score_b))
-    # 兜底：0到第一个回合
-    if not timeline:
-        timeline = [(0.0, total_dur, 0, 0)]
-    else:
-        first_s, _, fsa, fsb = timeline[0]
-        if first_s > 0:
-            timeline.insert(0, (0.0, first_s, 0, 0))
-        # 最后一段到视频末尾
-        last_e, _, lsa, lsb = timeline[-1]
-        if last_e < total_dur:
-            timeline.append((last_e, total_dur, lsa, lsb))
-
-    alpha = int(round(255 * (1 - opts.opacity / 100.0)))
-    alpha = max(20, min(255, alpha))
-    back = f"&H{alpha:02X}000000"
-
-    # 字号、边距
+def draw_scoreboard_png(
+    out_png: Path,
+    width: int, height: int,
+    opts: ScoreboardOptions,
+    team_a: str, team_b: str,
+    sa: int, sb: int
+):
+    """绘制单张比分牌PNG，透明底，半透明黑底板+白色文字"""
     base_fsize = int(height * 0.042)
     fsize = max(16, int(base_fsize * opts.scale))
     mh = 20
     mv = 20
+    pad_outer = int(fsize * 0.6)
+    pad_inner = int(fsize * 1)   # 队名和分数之间的间距
 
-    header = (
-        "[Script Info]\n"
-        "ScriptType: v4.00+\n"
-        f"PlayResX: {width}\n"
-        f"PlayResY: {height}\n"
-        "WrapStyle: 2\n"
-        "ScaledBorderAndShadow: yes\n\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        # SB样式：用来撑开固定矩形黑底板，BorderStyle=3
-        f"Style: SB,Microsoft YaHei,{fsize},&H00000000,&H00000000,&H00000000,"
-        f"{back},0,0,0,0,100,100,0,0,3,0,0,5,{mh},{mh},{mv},1\n"
-        # Text样式：文字，无背景，白色加粗
-        f"Style: Text,Microsoft YaHei,{fsize},&H00FFFFFF,&H00FFFFFF,&H00000000,"
-        f"&H00000000,-1,0,0,0,100,100,0,0,1,0,0,7,0,0,0,0,1\n\n"
-        "[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    )
-    lines.append(header)
+    try:
+        font = ImageFont.truetype("msyh.ttc", fsize)
+    except Exception:
+        try:
+            font = ImageFont.truetype("simhei.ttf", fsize)
+        except Exception:
+            font = ImageFont.load_default(size=fsize)
 
-    def ev(s: float, e: float, sa: int, sb: int):
-        if e - s <= 0.02:
-            return
-        ta = team_a[:20]
-        tb = team_b[:20]
-        s_a = str(sa)
-        s_b = str(sb)
+    def get_text_size(text, font):
+        bbox = font.getbbox(text)
+        return bbox[2] - bbox[0]
 
-        th = fsize
-        leading = max(6, int(fsize * 0.22))
-        pad_outer = int(fsize * 0.6)
-        col_name_w = int(fsize * 13)
-        col_score_w = int(fsize * 4)
-        cell_h = th + leading
+    # 先裁剪队名，再测量宽度，保证测量和绘制文字一致
+    ta = team_a[:20]
+    tb = team_b[:20]
+    ta_w = get_text_size(ta, font)
+    tb_w = get_text_size(tb, font)
+    col_name_w = max(ta_w, tb_w)
 
-        total_w = col_name_w + col_score_w + pad_outer * 2
-        total_h = cell_h * 2 + pad_outer * 2
+    col_score_w = get_text_size("00", font)
+    # 和前端预览对齐的单元格高度
+    cell_h = max(fsize + 16, int(fsize * 1.7))
 
-        if opts.position == "左上":
-            board_x, board_y = mh, mv
-        elif opts.position == "右上":
-            board_x, board_y = width - total_w - mh, mv
-        elif opts.position == "左下":
-            board_x, board_y = mh, height - total_h - mv
+    # 总宽度 = 左右外padding + 队名列 + 中间内间距 + 分数列
+    total_w = col_name_w + pad_inner + col_score_w + pad_outer * 2
+    total_h = cell_h * 2 + pad_outer * 2
+
+    # 计算底板位置
+    if opts.position == "左上":
+        board_x, board_y = mh, mv
+    elif opts.position == "右上":
+        board_x, board_y = width - total_w - mh, mv
+    elif opts.position == "左下":
+        board_x, board_y = mh, height - total_h - mv
+    else:
+        board_x, board_y = width - total_w - mh, height - total_h - mv
+
+    alpha = int(round(255 * (opts.opacity / 100.0)))
+    # 画布：只需要比分牌区域大小，透明背景
+    im = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(im)
+
+    # 半透明黑底板
+    draw.rectangle([0, 0, total_w, total_h], fill=(0, 0, 0, alpha))
+
+    def put_text(px, py, text, align_right=False):
+        if align_right:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            tw = bbox[2] - bbox[0]
+            draw.text((px - tw, py), text, font=font, fill=(255,255,255,255))
         else:
-            board_x, board_y = width - total_w - mh, height - total_h - mv
+            draw.text((px, py), text, font=font, fill=(255,255,255,255))
 
-        t_a_name_x = board_x + pad_outer
-        t_a_name_y = board_y + pad_outer
-        t_a_score_x = board_x + pad_outer + col_name_w
-        t_a_score_y = board_y + pad_outer
+    # A队
+    put_text(pad_outer, pad_outer, ta)
+    put_text(pad_outer + col_name_w + pad_inner, pad_outer, str(sa), align_right=True)
+    # B队
+    put_text(pad_outer, pad_outer + cell_h, tb)
+    put_text(pad_outer + col_name_w + pad_inner, pad_outer + cell_h, str(sb), align_right=True)
 
-        t_b_name_x = board_x + pad_outer
-        t_b_name_y = board_y + pad_outer + cell_h
-        t_b_score_x = board_x + pad_outer + col_name_w
-        t_b_score_y = board_y + pad_outer + cell_h
+    im.save(out_png, "PNG")
+    return (board_x, board_y, total_w, total_h)
 
-        # 底板占位，撑开BorderStyle=3矩形
-        board_placeholder = (
-            f"{{\\pos({board_x + total_w//2},{board_y + total_h//2})}}"
-            f"{{\\fs1}}{{\\bord0}} "
-        )
-        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},SB,,0,0,0,,{board_placeholder}")
 
-        sty_name = f"{{\\pos({t_a_name_x},{t_a_name_y})}}{{\\fnMicrosoft YaHei}}{{\\fs{fsize}}}{{\\1c&HFFFFFF}}{{\\bord0}}{{\\shad0}}{{\\b1}}"
-        sty_sc_a = f"{{\\pos({t_a_score_x},{t_a_score_y})}}{{\\fnMicrosoft YaHei}}{{\\fs{fsize}}}{{\\1c&HFFFFFF}}{{\\bord0}}{{\\shad0}}{{\\b1}}{{\\an9}}"
-        sty_name_b = f"{{\\pos({t_b_name_x},{t_b_name_y})}}{{\\fnMicrosoft YaHei}}{{\\fs{fsize}}}{{\\1c&HFFFFFF}}{{\\bord0}}{{\\shad0}}{{\\b1}}"
-        sty_sc_b = f"{{\\pos({t_b_score_x},{t_b_score_y})}}{{\\fnMicrosoft YaHei}}{{\\fs{fsize}}}{{\\1c&HFFFFFF}}{{\\bord0}}{{\\shad0}}{{\\b1}}{{\\an9}}"
 
-        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Text,,0,0,0,,{sty_name}{ta}")
-        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Text,,0,0,0,,{sty_sc_a}{s_a}")
-        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Text,,0,0,0,,{sty_name_b}{tb}")
-        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Text,,0,0,0,,{sty_sc_b}{s_b}")
+def build_overlay_filter(
+        match, 
+        opts: ScoreboardOptions, 
+        width: int, 
+        height: int, 
+        team_a: str, 
+        team_b: str
+) -> tuple[str, list[Path]]:
+    """
+    单链overlay：仅在比分变更点生成新记分牌图片，新图覆盖旧图，持续到视频末尾
+    时序规则：
+    1. [0.0, round0.end_ts)：第一个回合开局比分
+    2. [roundN.end_ts, roundN+1.end_ts)：roundN结束后的比分
+    3. [last_round.end_ts, total_dur]：持续保持到视频结束
+    4. 最后一张图持续到视频结束
+    """
+    if not match.rounds:
+        # 无回合：一张图全程0:0
+        png_path = TMP_DIR / f"{uuid.uuid4().hex}.png"
+        draw_scoreboard_png(png_path, width, height, opts, team_a, team_b, 0, 0)
+        return f"[0:v][1:v]overlay=x=0:y=0:enable='gte(t,0)'[ov]", [png_path]
 
-    for s, e, sa, sb in timeline:
-        ev(s, e, sa, sb)
+    png_list = []
+    fc_parts = []
+    prev_label = "[0:v]"
 
-    return "\n".join(lines)
+    # 1. 收集所有变更时间点 + 对应要显示的比分
+    change_points = []
+    first_round = match.rounds[0]
+    # 使用【第一个回合发球前的开局比分】
+    if match.rounds[0].winner == "A":
+        change_points.append( (0.0, first_round.score_a - 1, first_round.score_b) )
+    else:
+        change_points.append( (0.0, first_round.score_a, first_round.score_b - 1) )
+
+    # 遍历所有回合：每个回合结束时间点，生成新比分快照
+    ts = 0.0
+    for r in match.rounds:
+        ts += r.end_ts - r.serve_ts
+        sa = r.score_a
+        sb = r.score_b
+        change_points.append((ts, sa, sb))
+        print(f"DEBUG: change point ts={ts:.3f}, score={sa}:{sb}")
+
+    # 2. 逐个生成图片 + 构建overlay链
+    for ts, sa, sb in change_points:
+        png_path = TMP_DIR / f"{uuid.uuid4().hex}.png"
+        bx, by, _, _ = draw_scoreboard_png(png_path, width, height, opts, team_a, team_b, sa, sb)
+        png_list.append(png_path)
+        new_label = f"[ov{len(fc_parts)}]"
+        # 核心：gte(t, ts) 从该时间点之后一直生效，后面的overlay覆盖前面
+        enable_expr = f"enable='gte(t\\,{ts:.3f})'"
+        fc_parts.append(f"{prev_label}[{len(png_list)}:v]overlay=x={bx}:y={by}:{enable_expr}{new_label}")
+        prev_label = new_label
+
+    fc = ";".join(fc_parts)
+    return fc, png_list
+
 
 _TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
-
-
-def _escape_ass_filter_path(path: str) -> str:
-    p = path.replace("\\", "/")
-    p = re.sub(r"^([A-Za-z]):/", r"\1\\:/", p)
-    return f"'{p}'"
 
 
 def burn_subtitles(clean_video: str, out_video: str, ass_name: str, crf: int,
                    total_dur: float = 0.0, progress_cb=None,
                    cwd: str | None = None, ffmpeg: str | Path = FFMPEG_EXE) -> tuple[bool, str]:
-    ass_filter_arg = _escape_ass_filter_path(ass_name)
-    cmd = [
-        str(ffmpeg), "-y", "-hide_banner",
-        "-i", clean_video,
-        "-vf", f"subtitles={ass_filter_arg}",
+    """
+    B分支：ass_name 仅兼容占位，实际走overlay
+    """
+    return False, "本函数仅为接口占位，B分支需要上层先调用 build_overlay_filter"
+
+
+# ========== 新版烧录入口 ==========
+def burn_overlay_video(
+    clean_video: str,
+    out_video: str,
+    match,
+    total_dur: float,
+    opts: ScoreboardOptions,
+    width: int, height: int,
+    team_a: str, team_b: str,
+    crf: int,
+    progress_cb=None,
+    cwd: str | None = None,
+    ffmpeg: str | Path = FFMPEG_EXE
+) -> tuple[bool, str]:
+    """
+    第二阶段：对已经拼接完成的干净视频，烧录动态切换比分牌
+    clean_video：来自ClipService.render_with_progress(stream_copy=True)输出
+    """
+    fc, png_list = build_overlay_filter(match, opts, width, height, team_a, team_b)
+    if not png_list:
+        return False, "没有生成任何比分牌图层"
+
+    # 提取最后输出标签
+    last_segment = fc.split(";")[-1]
+    last_tag = "[" + last_segment.split("[")[-1]
+
+    cmd = [str(ffmpeg), "-y", "-hide_banner"]
+    cmd += ["-i", clean_video]
+    for p in png_list:
+        cmd += ["-i", str(p)]
+    cmd += [
+        "-filter_complex", fc,
+        "-map", last_tag,
+        "-map", "0:a?",
         "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
         "-pix_fmt", "yuv420p",
-        "-c:a", "copy",
+        "-c:a", "aac",
         "-movflags", "+faststart",
         out_video,
     ]
@@ -198,8 +250,10 @@ def burn_subtitles(clean_video: str, out_video: str, ass_name: str, crf: int,
         return False, f"未找到 ffmpeg，预期路径：{ffmpeg}"
 
     tail = []
+    full_stderr = []
     for line in proc.stderr:
         line = line.strip()
+        full_stderr.append(line)
         if line:
             tail.append(line)
             if len(tail) > 20:
@@ -209,46 +263,61 @@ def burn_subtitles(clean_video: str, out_video: str, ass_name: str, crf: int,
             if m:
                 h, mi, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
                 progress_cb(h * 3600 + mi * 60 + sec)
-
     code = proc.wait()
+
+    # 清理临时png
+    for p in png_list:
+        try:
+            p.unlink(missing_ok=True)
+        except Exception:
+            pass
+
     if code != 0:
-        return False, "烧录失败：" + (tail[-1] if tail else f"ffmpeg 退出码 {code}")
+        err_msg = tail[-1] if tail else f"ffmpeg 退出码 {code}"
+        # 调试：如果还报错，可以打印 full_stderr
+        print("\n==== FFMPEG FULL LOG ====")
+        for l in full_stderr:
+            print(l)
+        return False, f"烧录失败：{err_msg}"
     return True, "烧录完成"
 
 
-def generate_preview_image(video_path: str, ass_path: str, out_preview_img: str, ffmpeg: str | Path = FFMPEG_EXE) -> tuple[bool, str]:
-    video_path = str(Path(video_path).resolve())
-    ass_path = str(Path(ass_path).resolve())
-    out_preview_img = str(Path(out_preview_img).resolve())
+def generate_preview_image(video_path: str, ass_path: str, out_preview_img: str,
+                          match, opts: ScoreboardOptions, width:int, height:int, total_dur:float, team_a:str, team_b:str,
+                          ffmpeg: str | Path = FFMPEG_EXE) -> tuple[bool, str]:
+    """B分支预览：直接绘制当前0时刻比分PNG，overlay到3s帧，不再走subtitles"""
+    # 取第一段比分
+    timeline = []
+    for r in match.rounds:
+        timeline.append((r.serve_ts, r.end_ts, r.score_a, r.score_b))
+    if not timeline:
+        s0, e0, sa0, sb0 = 0.0, total_dur, 0,0
+    else:
+        s0, e0, sa0, sb0 = timeline[0]
 
-    ass_filter_arg = _escape_ass_filter_path(ass_path)
+    png_tmp = TMP_DIR / f"{uuid.uuid4().hex}.png"
+    bx, by, _, _ = draw_scoreboard_png(png_tmp, width, height, opts, team_a, team_b, sa0, sb0)
 
     cmd = [
         str(ffmpeg), "-y",
         "-i", video_path,
-        "-vf", f"select=gte(n\\,0),subtitles={ass_filter_arg}",
+        "-i", str(png_tmp),
+        "-filter_complex", f"[0:v][1:v]overlay=x={bx}:y={by},select=gte(t\\,3)",
         "-frames:v", "1",
         out_preview_img
     ]
-
     creationflags = 0
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",
-            creationflags=creationflags,
-        )
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", creationflags=creationflags)
         _, err = proc.communicate()
+        proc.wait()
+        png_tmp.unlink(missing_ok=True)
         if proc.returncode != 0:
             return False, f"预览图生成失败：{err.strip()[-120:]}"
         if not Path(out_preview_img).exists():
-            return False, "预览文件未生成，可能视频前0帧均无效"
+            return False, "预览文件未生成"
         return True, out_preview_img
     except FileNotFoundError:
         return False, f"ffmpeg不存在：{ffmpeg}"
