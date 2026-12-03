@@ -5,6 +5,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
+from services.video_encoding import run_ffmpeg_with_video_encoder_fallback, video_encoder_args
 
 BASE_DIR = Path(__file__).parent.parent
 FFMPEG_EXE = BASE_DIR / "bin" / "ffmpeg.exe"
@@ -55,7 +56,6 @@ def draw_scoreboard_png(
     mh = 20
     mv = 20
     pad_outer = int(fsize * 0.6)
-    pad_inner = int(fsize * 1)   # 队名和分数之间的间距
 
     try:
         font = ImageFont.truetype("msyh.ttc", fsize)
@@ -69,6 +69,8 @@ def draw_scoreboard_png(
         bbox = font.getbbox(text)
         return bbox[2] - bbox[0]
 
+    pad_inner = get_text_size("中", font)
+
     # 先裁剪队名，再测量宽度，保证测量和绘制文字一致
     ta = team_a[:20]
     tb = team_b[:20]
@@ -76,7 +78,7 @@ def draw_scoreboard_png(
     tb_w = get_text_size(tb, font)
     col_name_w = max(ta_w, tb_w)
 
-    col_score_w = get_text_size("00", font)
+    col_score_w = max(get_text_size("00", font), get_text_size(str(sa), font), get_text_size(str(sb), font))
     # 和前端预览对齐的单元格高度
     cell_h = max(fsize + 16, int(fsize * 1.7))
 
@@ -112,10 +114,11 @@ def draw_scoreboard_png(
 
     # A队
     put_text(pad_outer, pad_outer, ta)
-    put_text(pad_outer + col_name_w + pad_inner, pad_outer, str(sa), align_right=True)
+    score_right = pad_outer + col_name_w + pad_inner + col_score_w
+    put_text(score_right, pad_outer, str(sa), align_right=True)
     # B队
     put_text(pad_outer, pad_outer + cell_h, tb)
-    put_text(pad_outer + col_name_w + pad_inner, pad_outer + cell_h, str(sb), align_right=True)
+    put_text(score_right, pad_outer + cell_h, str(sb), align_right=True)
 
     im.save(out_png, "PNG")
     return (board_x, board_y, total_w, total_h)
@@ -220,67 +223,44 @@ def burn_overlay_video(
     last_segment = fc.split(";")[-1]
     last_tag = "[" + last_segment.split("[")[-1]
 
-    cmd = [str(ffmpeg), "-y", "-hide_banner"]
-    cmd += ["-i", clean_video]
-    for p in png_list:
-        cmd += ["-i", str(p)]
-    cmd += [
-        "-filter_complex", fc,
-        "-map", last_tag,
-        "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-movflags", "+faststart",
-        out_video,
-    ]
-
     creationflags = 0
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-    try:
-        proc = subprocess.Popen(
-            cmd, cwd=cwd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True, errors="replace",
-            creationflags=creationflags,
-        )
-    except FileNotFoundError:
-        return False, f"未找到 ffmpeg，预期路径：{ffmpeg}"
+    def build_command(encoder: str) -> list[str]:
+        cmd = [str(ffmpeg), "-y", "-hide_banner", "-i", clean_video]
+        for png_path in png_list:
+            cmd.extend(["-i", str(png_path)])
+        cmd += ["-filter_complex", fc, "-map", last_tag, "-map", "0:a?"]
+        cmd += video_encoder_args(encoder, crf)
+        cmd += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", out_video]
+        return cmd
 
-    tail = []
-    full_stderr = []
-    for line in proc.stderr:
-        line = line.strip()
-        full_stderr.append(line)
-        if line:
-            tail.append(line)
-            if len(tail) > 20:
-                tail.pop(0)
+    def on_progress_line(line: str):
         if progress_cb and total_dur > 0:
             m = _TIME_RE.search(line)
             if m:
                 h, mi, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
                 progress_cb(h * 3600 + mi * 60 + sec)
-    code = proc.wait()
 
-    # 清理临时png
-    for p in png_list:
-        try:
-            p.unlink(missing_ok=True)
-        except Exception:
-            pass
+    try:
+        ok, encoder, detail = run_ffmpeg_with_video_encoder_fallback(
+            build_command,
+            line_callback=on_progress_line,
+            creationflags=creationflags,
+        )
+    finally:
+        for p in png_list:
+            try:
+                p.unlink(missing_ok=True)
+            except Exception:
+                pass
 
-    if code != 0:
-        err_msg = tail[-1] if tail else f"ffmpeg 退出码 {code}"
-        # 调试：如果还报错，可以打印 full_stderr
-        print("\n==== FFMPEG FULL LOG ====")
-        for l in full_stderr:
-            print(l)
-        return False, f"烧录失败：{err_msg}"
-    return True, "烧录完成"
+    if not ok:
+        return False, f"烧录失败：{detail}"
+    if encoder == "libx264":
+        return True, "烧录完成（NVENC不可用，已回退CPU编码）"
+    return True, "烧录完成（NVIDIA NVENC）"
 
 
 def generate_preview_image(video_path: str, ass_path: str, out_preview_img: str,

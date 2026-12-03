@@ -54,13 +54,14 @@ def test_render_filter_short_segments(mocker, sample_match_for_clip):
     svc = ClipService(sample_match_for_clip)
     mocker.patch("pathlib.Path.exists", return_value=True)
     mocker.patch.object(svc, "_has_audio_stream", return_value=True)
-    mock_run = mocker.patch("subprocess.run")
-    mock_run.return_value.returncode = 0
-    mock_run.return_value.stderr = ""
+    mock_run = mocker.patch(
+        "services.clip_service.run_ffmpeg_with_video_encoder_fallback",
+        return_value=(True, "h264_nvenc", ""),
+    )
 
     ok, msg = svc.render("out.mp4", stream_copy=True)
     assert ok is True
-    command = mock_run.call_args.args[0]
+    command = mock_run.call_args.args[0]("h264_nvenc")
     filter_graph = command[command.index("-filter_complex") + 1]
     assert "trim=start=10.000000:end=15.000000" in filter_graph
     assert "atrim=start=20.000000:end=22.000000" in filter_graph
@@ -68,6 +69,7 @@ def test_render_filter_short_segments(mocker, sample_match_for_clip):
     assert "30.000000" not in filter_graph
     assert "-ss" not in command
     assert "copy" not in command
+    assert "h264_nvenc" in command
 
 
 def test_render_no_valid_rounds(mocker):
@@ -83,14 +85,30 @@ def test_render_ffmpeg_fail(mocker, sample_match_for_clip):
     svc = ClipService(sample_match_for_clip)
     mocker.patch("pathlib.Path.exists", return_value=True)
     mocker.patch.object(svc, "_has_audio_stream", return_value=False)
-    mock_run = mocker.patch("subprocess.run")
-    mock_run.return_value.returncode = 1
-    mock_run.return_value.stderr = "ffmpeg error"
+    mocker.patch(
+        "services.clip_service.run_ffmpeg_with_video_encoder_fallback",
+        return_value=(False, "libx264", "h264_nvenc: error\nlibx264: ffmpeg error"),
+    )
 
     ok, msg = svc.render("out.mp4")
     assert ok is False
     assert "ffmpeg error" in msg
     assert "剪辑失败" in msg
+
+
+def test_render_uses_cpu_fallback_message(mocker, sample_match_for_clip):
+    svc = ClipService(sample_match_for_clip)
+    mocker.patch("pathlib.Path.exists", return_value=True)
+    mocker.patch.object(svc, "_has_audio_stream", return_value=False)
+    mocker.patch(
+        "services.clip_service.run_ffmpeg_with_video_encoder_fallback",
+        return_value=(True, "libx264", "h264_nvenc: no device"),
+    )
+
+    ok, msg = svc.render("out.mp4")
+
+    assert ok is True
+    assert "回退CPU编码" in msg
 
 
 def test_render_source_not_exist():
@@ -101,22 +119,3 @@ def test_render_source_not_exist():
     assert ok is False
     assert "源视频不存在" in msg
 
-
-# # ========== 集成测试（真实ffmpeg，本地手动跑，需要自备小视频 test_clip_src.mp4） ==========
-# @pytest.mark.integration
-# @pytest.mark.skipif(not os.path.exists("test_clip_src.mp4"), reason="缺少测试样片 test_clip_src.mp4")
-# def test_integration_real_ffmpeg():
-#     m = MatchInfo(
-#         team_a_name="A",
-#         team_b_name="B",
-#         video_path="test_clip_src.mp4",
-#         rounds=[
-#             Round(round_id=1, serve_ts=2.0, end_ts=5.0, winner="A", score_a=1, score_b=0)
-#         ]
-#     )
-#     svc = ClipService(m)
-#     out_path = "test_out.mp4"
-#     ok, msg = svc.render(out_path, stream_copy=False)
-#     assert ok is True
-#     assert Path(out_path).exists()
-#     Path(out_path).unlink()

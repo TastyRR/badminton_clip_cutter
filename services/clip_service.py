@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 from typing import List, Tuple
 from models.match import MatchInfo, Round
+from services.video_encoding import run_ffmpeg_with_video_encoder_fallback, video_encoder_args
 
 BASE_DIR = Path(__file__).parent.parent
 FFMPEG_EXE = BASE_DIR / "bin" / "ffmpeg.exe"
@@ -105,7 +106,9 @@ class ClipService:
         )
         return ";".join(parts)
 
-    def _build_render_command(self, output_path: str, rounds: List[Round], crf: int) -> List[str]:
+    def _build_render_command(
+        self, output_path: str, rounds: List[Round], crf: int, encoder: str
+    ) -> List[str]:
         has_audio = self._has_audio_stream()
         cmd = [
             str(FFMPEG_EXE), "-y", "-hide_banner", "-i", str(self.src_video),
@@ -114,11 +117,23 @@ class ClipService:
         ]
         if has_audio:
             cmd += ["-map", "[outa]", "-c:a", "aac"]
-        cmd += [
-            "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
+        cmd += video_encoder_args(encoder, crf) + [
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", output_path,
         ]
         return cmd
+
+    def _run_render(
+        self, output_path: str, rounds: List[Round], crf: int,
+        progress_callback=None,
+    ) -> tuple[bool, str, str]:
+        return run_ffmpeg_with_video_encoder_fallback(
+            lambda encoder: self._build_render_command(output_path, rounds, crf, encoder),
+            line_callback=(
+                lambda line: progress_callback(self._parse_ffmpeg_time_line(line))
+                if progress_callback is not None and self._parse_ffmpeg_time_line(line) is not None
+                else None
+            ),
+        )
 
     @staticmethod
     def _parse_ffmpeg_time_line(line: str) -> float | None:
@@ -139,15 +154,13 @@ class ClipService:
             return False, "没有有效剪辑片段"
 
         try:
-            cmd = self._build_render_command(output_path, valid_rounds, crf)
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace"
-            )
+            ok, encoder, detail = self._run_render(output_path, valid_rounds, crf)
         except (OSError, RuntimeError) as exc:
             return False, f"剪辑失败：{exc}"
-        if proc.returncode != 0:
-            return False, f"剪辑失败：{proc.stderr.strip()}"
-        return True, f"渲染完成，输出：{output_path}"
+        if not ok:
+            return False, f"剪辑失败：{detail}"
+        fallback_note = "（NVENC不可用，已回退CPU编码）" if encoder == "libx264" else "（NVIDIA NVENC）"
+        return True, f"渲染完成{fallback_note}，输出：{output_path}"
 
     def render_with_progress(self, output_path: str, stream_copy: bool = True, crf: int = 23,
                              total_dur: float = 0, progress_callback=None) -> Tuple[bool, str]:
@@ -160,34 +173,15 @@ class ClipService:
             return False, "没有有效剪辑片段"
 
         try:
-            cmd = self._build_render_command(output_path, valid_rounds, crf)
-            proc = subprocess.Popen(
-                cmd,
-                stderr=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+            ok, encoder, detail = self._run_render(
+                output_path, valid_rounds, crf, progress_callback
             )
         except (OSError, RuntimeError) as exc:
             return False, f"剪辑失败：{exc}"
-
-        tail = []
-        for line in proc.stderr:
-            line = line.strip()
-            if line:
-                tail.append(line)
-                if len(tail) > 20:
-                    tail.pop(0)
-            if progress_callback is not None:
-                t = self._parse_ffmpeg_time_line(line)
-                if t is not None:
-                    progress_callback(t)
-        ret = proc.wait()
-        if ret != 0:
-            detail = tail[-1] if tail else f"ffmpeg返回码: {ret}"
+        if not ok:
             return False, f"剪辑失败：{detail}"
-        return True, f"渲染完成，输出：{output_path}"
+        fallback_note = "（NVENC不可用，已回退CPU编码）" if encoder == "libx264" else "（NVIDIA NVENC）"
+        return True, f"渲染完成{fallback_note}，输出：{output_path}"
 
     def burn_scoreboard(self, src_video: str, output_path: str, png_path: str,
                         overlay_x: int = 10, overlay_y: int = 10,
