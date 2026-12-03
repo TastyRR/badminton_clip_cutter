@@ -50,10 +50,11 @@ class ExportThread(QThread):
         out_dir = os.path.dirname(os.path.abspath(self.out_path)) or "."
         base = os.path.splitext(os.path.basename(self.out_path))[0]
         clean_path = os.path.join(out_dir, f"__clean_{base}.mp4")
+        crf = QUALITY_CRF.get(self.opts.quality, 23)
         try:
             if not self.opts.enabled:
                 ok, msg = self.clip_svc.render_with_progress(
-                    self.out_path, True, 0,
+                    self.out_path, False, crf,
                     total_dur=self.total,
                     progress_callback=lambda c: self._emit(100.0 * c / self.total, c)
                 )
@@ -61,7 +62,7 @@ class ExportThread(QThread):
                 return
 
             ok, msg = self.clip_svc.render_with_progress(
-                clean_path, True, 0,
+                clean_path, False, min(crf, 18),
                 total_dur=self.total,
                 progress_callback=self._p1
             )
@@ -70,8 +71,6 @@ class ExportThread(QThread):
                 return
 
             w, h = probe_size(clean_path)
-            crf = QUALITY_CRF.get(self.opts.quality, 23)
-
             # ========== B方案入口：替换原来build_ass + burn_subtitles ==========
             ok, msg = burn_overlay_video(
                 clean_video=clean_path,
@@ -997,8 +996,8 @@ class MainWindow(QMainWindow):
             return
         opts = dlg.get_options()
 
-        self.log("开始渲染...（第一遍流复制拼接，第二遍烧录记分牌）" if opts.enabled
-                 else "开始渲染...（未启用记分牌，流复制直出）")
+        self.log("开始渲染...（精确滤镜剪辑后烧录记分牌）" if opts.enabled
+             else "开始渲染...（精确滤镜剪辑，不启用记分牌）")
         self.btn_render.setEnabled(False)
         self.progress_bar.setValue(0)
         self.label_eta.setText("预估剩余：计算中...")

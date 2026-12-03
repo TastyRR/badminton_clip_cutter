@@ -20,9 +20,7 @@ def main():
             continue
         if cmd == "render":
             out = input("输出mp4路径:")
-            mode = input("快速流复制 y/n (y=stream copy):")
-            sc = mode.lower() == "y"
-            ok, msg = clip_svc.render(out, stream_copy=sc)
+            ok, msg = clip_svc.render(out)
             print(msg)
             continue
         if cmd == "save":

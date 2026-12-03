@@ -24,14 +24,14 @@ def sample_match_for_clip():
 def test_total_valid_duration(sample_match_for_clip):
     svc = ClipService(sample_match_for_clip)
     total = svc.get_total_valid_duration()
-    assert abs(total - 7.05) < 0.001
+    assert abs(total - 7.0) < 0.001
 
 
 def test_estimate_stream_copy(mocker, sample_match_for_clip):
     svc = ClipService(sample_match_for_clip)
     mocker.patch.object(svc, "get_source_bitrate", return_value=10_000_000)
     size = svc.estimate_file_size(stream_copy=True)
-    expect = 7.05 * 10_000_000 / 8
+    expect = 7.0 * 10_000_000 / 8
     assert abs(size - expect) < 1
 
 
@@ -39,7 +39,7 @@ def test_estimate_encoding_mode(sample_match_for_clip):
     svc = ClipService(sample_match_for_clip)
     target_bitrate = 5_000_000
     size = svc.estimate_file_size(stream_copy=False, target_bitrate=target_bitrate)
-    expect = 7.05 * 5_000_000 / 8
+    expect = 7.0 * 5_000_000 / 8
     assert abs(size - expect) < 1
 
 
@@ -53,14 +53,21 @@ def test_estimate_zero_duration(sample_match_for_clip):
 def test_render_filter_short_segments(mocker, sample_match_for_clip):
     svc = ClipService(sample_match_for_clip)
     mocker.patch("pathlib.Path.exists", return_value=True)
+    mocker.patch.object(svc, "_has_audio_stream", return_value=True)
     mock_run = mocker.patch("subprocess.run")
     mock_run.return_value.returncode = 0
+    mock_run.return_value.stderr = ""
 
     ok, msg = svc.render("out.mp4", stream_copy=True)
     assert ok is True
-    calls = mock_run.call_args_list
-    cut_calls = [c for c in calls if c.args[0][0] == "ffmpeg" and "-ss" in c.args[0]]
-    assert len(cut_calls) == 2
+    command = mock_run.call_args.args[0]
+    filter_graph = command[command.index("-filter_complex") + 1]
+    assert "trim=start=10.000000:end=15.000000" in filter_graph
+    assert "atrim=start=20.000000:end=22.000000" in filter_graph
+    assert "concat=n=2:v=1:a=1" in filter_graph
+    assert "30.000000" not in filter_graph
+    assert "-ss" not in command
+    assert "copy" not in command
 
 
 def test_render_no_valid_rounds(mocker):
@@ -69,19 +76,21 @@ def test_render_no_valid_rounds(mocker):
     mocker.patch("pathlib.Path.exists", return_value=True)
     ok, msg = svc.render("out.mp4")
     assert ok is False
-    assert "没有有效回合" in msg
+    assert "没有有效剪辑片段" in msg
 
 
 def test_render_ffmpeg_fail(mocker, sample_match_for_clip):
     svc = ClipService(sample_match_for_clip)
     mocker.patch("pathlib.Path.exists", return_value=True)
+    mocker.patch.object(svc, "_has_audio_stream", return_value=False)
     mock_run = mocker.patch("subprocess.run")
     mock_run.return_value.returncode = 1
     mock_run.return_value.stderr = "ffmpeg error"
 
     ok, msg = svc.render("out.mp4")
     assert ok is False
-    assert "切片失败" in msg
+    assert "ffmpeg error" in msg
+    assert "剪辑失败" in msg
 
 
 def test_render_source_not_exist():

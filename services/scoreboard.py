@@ -138,7 +138,8 @@ def build_overlay_filter(
     3. [last_round.end_ts, total_dur]：持续保持到视频结束
     4. 最后一张图持续到视频结束
     """
-    if not match.rounds:
+    valid_rounds = [r for r in match.rounds if r.end_ts - r.serve_ts > 0.1]
+    if not valid_rounds:
         # 无回合：一张图全程0:0
         png_path = TMP_DIR / f"{uuid.uuid4().hex}.png"
         draw_scoreboard_png(png_path, width, height, opts, team_a, team_b, 0, 0)
@@ -150,7 +151,7 @@ def build_overlay_filter(
 
     # 1. 收集所有变更时间点 + 对应要显示的比分
     change_points = []
-    first_round = match.rounds[0]
+    first_round = valid_rounds[0]
     # 使用【第一个回合发球前的开局比分】
     if match.rounds[0].winner == "A":
         change_points.append( (0.0, first_round.score_a - 1, first_round.score_b) )
@@ -159,12 +160,12 @@ def build_overlay_filter(
 
     # 遍历所有回合：每个回合结束时间点，生成新比分快照
     ts = 0.0
-    for r in match.rounds:
+    for r in valid_rounds:
         ts += r.end_ts - r.serve_ts
         sa = r.score_a
         sb = r.score_b
         change_points.append((ts, sa, sb))
-        print(f"DEBUG: change point ts={ts:.3f}, score={sa}:{sb}")
+        # print(f"DEBUG: change point ts={ts:.3f}, score={sa}:{sb}")
 
     # 2. 逐个生成图片 + 构建overlay链
     for ts, sa, sb in change_points:

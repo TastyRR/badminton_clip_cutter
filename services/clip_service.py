@@ -1,5 +1,4 @@
 import subprocess
-import tempfile
 import re
 from pathlib import Path
 from typing import List, Tuple
@@ -9,6 +8,8 @@ BASE_DIR = Path(__file__).parent.parent
 FFMPEG_EXE = BASE_DIR / "bin" / "ffmpeg.exe"
 
 class ClipService:
+    MIN_ROUND_DURATION = 0.1
+
     def __init__(self, match: MatchInfo):
         self.match = match
         self.rounds: List[Round] = match.rounds
@@ -18,12 +19,10 @@ class ClipService:
         return self.src_video.exists()
 
     def get_total_valid_duration(self) -> float:
-        total = 0.0
-        for r in self.rounds:
-            dur = r.end_ts - r.serve_ts
-            if dur > 0:
-                total += dur
-        return total
+        return sum(r.end_ts - r.serve_ts for r in self.get_valid_rounds())
+
+    def get_valid_rounds(self) -> List[Round]:
+        return [r for r in self.rounds if r.end_ts - r.serve_ts > self.MIN_ROUND_DURATION]
 
     def get_source_bitrate(self) -> int:
         if not self.src_video.exists():
@@ -57,23 +56,69 @@ class ClipService:
         # 字节 = 比特率 * 时长 / 8
         return (br * total_dur) / 8.0
 
-    def _cut_single_segment(self, out_path: str, start: float, end: float, stream_copy: bool, crf: int = 23):
-        duration = end - start
+    def _has_audio_stream(self) -> bool:
+        ffprobe = FFMPEG_EXE.with_name("ffprobe.exe")
+        proc = subprocess.run(
+            [
+                str(ffprobe), "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=index", "-of", "csv=p=0",
+                str(self.src_video),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "无法检查源视频音轨")
+        return bool(proc.stdout.strip())
+
+    def _build_filter_complex(self, rounds: List[Round], has_audio: bool) -> str:
+        count = len(rounds)
+        parts = []
+        if count > 1:
+            parts.append(f"[0:v:0]split={count}" + "".join(f"[vsrc{i}]" for i in range(count)))
+            if has_audio:
+                parts.append(f"[0:a:0]asplit={count}" + "".join(f"[asrc{i}]" for i in range(count)))
+
+        concat_inputs = []
+        for i, round_info in enumerate(rounds):
+            video_input = f"[vsrc{i}]" if count > 1 else "[0:v:0]"
+            parts.append(
+                f"{video_input}trim=start={round_info.serve_ts:.6f}:end={round_info.end_ts:.6f},"
+                f"setpts=PTS-STARTPTS[v{i}]"
+            )
+            concat_inputs.append(f"[v{i}]")
+
+            if has_audio:
+                audio_input = f"[asrc{i}]" if count > 1 else "[0:a:0]"
+                parts.append(
+                    f"{audio_input}atrim=start={round_info.serve_ts:.6f}:end={round_info.end_ts:.6f},"
+                    f"asetpts=PTS-STARTPTS[a{i}]"
+                )
+                concat_inputs.append(f"[a{i}]")
+
+        audio_count = 1 if has_audio else 0
+        outputs = "[outv][outa]" if has_audio else "[outv]"
+        parts.append(
+            f"{''.join(concat_inputs)}concat=n={count}:v=1:a={audio_count}{outputs}"
+        )
+        return ";".join(parts)
+
+    def _build_render_command(self, output_path: str, rounds: List[Round], crf: int) -> List[str]:
+        has_audio = self._has_audio_stream()
         cmd = [
-            FFMPEG_EXE,
-            "-y",
-            "-ss", f"{start:.3f}",
-            "-t", f"{duration:.3f}",
-            "-i", str(self.src_video),
+            str(FFMPEG_EXE), "-y", "-hide_banner", "-i", str(self.src_video),
+            "-filter_complex", self._build_filter_complex(rounds, has_audio),
+            "-map", "[outv]",
         ]
-        if stream_copy:
-            cmd += ["-c", "copy"]
-        else:
-            cmd += ["-c:v", "libx264", "-crf", f"{crf}", "-c:a", "aac"]
-        cmd.append(out_path)
-        p = subprocess.run(cmd, capture_output=True, text=True)
-        if p.returncode != 0:
-            raise RuntimeError(f"切片失败：{p.stderr}")
+        if has_audio:
+            cmd += ["-map", "[outa]", "-c:a", "aac"]
+        cmd += [
+            "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", output_path,
+        ]
+        return cmd
 
     @staticmethod
     def _parse_ffmpeg_time_line(line: str) -> float | None:
@@ -84,100 +129,64 @@ class ClipService:
         h, mi, sec, ms = map(int, m.groups())
         return h * 3600 + mi * 60 + sec + ms / 1000
 
-    # def render(self, output_path: str, stream_copy: bool = True, crf: int = 23) -> Tuple[bool, str]:
-    #     if not self.src_video.exists():
-    #         return False, f"源视频不存在：{self.src_video}"
-
-    #     valid_rounds = [r for r in self.rounds if (r.end_ts - r.serve_ts) > 0.1]
-    #     if len(valid_rounds) == 0:
-    #         return False, "没有有效剪辑片段"
-
-    #     with tempfile.TemporaryDirectory() as tmp_dir:
-    #         tmp_dir = Path(tmp_dir)
-    #         seg_files = []
-    #         for idx, r in enumerate(valid_rounds):
-    #             seg_path = str(tmp_dir / f"seg_{idx}.ts")
-    #             self._cut_single_segment(seg_path, r.serve_ts, r.end_ts, stream_copy, crf)
-    #             seg_files.append(seg_path)
-
-    #         concat_txt = tmp_dir / "concat.txt"
-    #         with open(concat_txt, "w", encoding="utf-8") as f:
-    #             for fp in seg_files:
-    #                 f.write(f"file '{fp}'\n")
-
-    #         concat_cmd = [
-    #             FFMPEG_EXE,
-    #             "-y",
-    #             "-f", "concat",
-    #             "-safe", "0",
-    #             "-i", str(concat_txt),
-    #         ]
-    #         if stream_copy:
-    #             concat_cmd += ["-c", "copy"]
-    #         else:
-    #             concat_cmd += ["-c:v", "libx264", "-crf", f"{crf}", "-c:a", "aac"]
-    #         concat_cmd.append(output_path)
-
-    #         proc = subprocess.run(concat_cmd, capture_output=True, text=True)
-    #         if proc.returncode != 0:
-    #             return False, f"合并失败：{proc.stderr}"
-
-    #     return True, f"渲染完成，输出：{output_path}"
-
-    def render_with_progress(self, output_path: str, stream_copy: bool = True, crf: int = 23,
-                             total_dur: float = 0, progress_callback=None) -> Tuple[bool, str]:
-        """GUI专用 流式读取ffmpeg stderr 支持进度回调"""
+    def render(self, output_path: str, stream_copy: bool = True, crf: int = 23) -> Tuple[bool, str]:
+        """Render frame-accurate trimmed segments; filter output always requires re-encoding."""
         if not self.src_video.exists():
             return False, f"源视频不存在：{self.src_video}"
 
-        valid_rounds = [r for r in self.rounds if (r.end_ts - r.serve_ts) > 0.1]
-        if len(valid_rounds) == 0:
+        valid_rounds = self.get_valid_rounds()
+        if not valid_rounds:
             return False, "没有有效剪辑片段"
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_dir = Path(tmp_dir)
-            seg_files = []
-            for idx, r in enumerate(valid_rounds):
-                seg_path = str(tmp_dir / f"seg_{idx}.ts")
-                self._cut_single_segment(seg_path, r.serve_ts, r.end_ts, stream_copy, crf)
-                seg_files.append(seg_path)
+        try:
+            cmd = self._build_render_command(output_path, valid_rounds, crf)
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
+        except (OSError, RuntimeError) as exc:
+            return False, f"剪辑失败：{exc}"
+        if proc.returncode != 0:
+            return False, f"剪辑失败：{proc.stderr.strip()}"
+        return True, f"渲染完成，输出：{output_path}"
 
-            concat_txt = tmp_dir / "concat.txt"
-            with open(concat_txt, "w", encoding="utf-8") as f:
-                for fp in seg_files:
-                    f.write(f"file '{fp}'\n")
+    def render_with_progress(self, output_path: str, stream_copy: bool = True, crf: int = 23,
+                             total_dur: float = 0, progress_callback=None) -> Tuple[bool, str]:
+        """Render filtered segments with progress; stream_copy remains only for API compatibility."""
+        if not self.src_video.exists():
+            return False, f"源视频不存在：{self.src_video}"
 
-            concat_cmd = [
-                FFMPEG_EXE,
-                "-y",
-                "-f", "concat",
-                "-safe", "0",
-                "-i", str(concat_txt),
-            ]
-            if stream_copy:
-                concat_cmd += ["-c", "copy"]
-            else:
-                concat_cmd += ["-c:v", "libx264", "-crf", f"{crf}", "-c:a", "aac"]
-            concat_cmd.append(output_path)
+        valid_rounds = self.get_valid_rounds()
+        if not valid_rounds:
+            return False, "没有有效剪辑片段"
 
+        try:
+            cmd = self._build_render_command(output_path, valid_rounds, crf)
             proc = subprocess.Popen(
-                concat_cmd,
+                cmd,
                 stderr=subprocess.PIPE,
-                stdout=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
                 text=True,
                 encoding="utf-8",
-                errors="replace"
+                errors="replace",
             )
-            # 逐行读取stderr，回调进度
-            for line in proc.stderr:
-                if progress_callback is not None:
-                    t = self._parse_ffmpeg_time_line(line)
-                    if t is not None:
-                        progress_callback(t)
-            ret = proc.wait()
-            if ret != 0:
-                return False, f"合并失败, ffmpeg返回码: {ret}", []
+        except (OSError, RuntimeError) as exc:
+            return False, f"剪辑失败：{exc}"
 
+        tail = []
+        for line in proc.stderr:
+            line = line.strip()
+            if line:
+                tail.append(line)
+                if len(tail) > 20:
+                    tail.pop(0)
+            if progress_callback is not None:
+                t = self._parse_ffmpeg_time_line(line)
+                if t is not None:
+                    progress_callback(t)
+        ret = proc.wait()
+        if ret != 0:
+            detail = tail[-1] if tail else f"ffmpeg返回码: {ret}"
+            return False, f"剪辑失败：{detail}"
         return True, f"渲染完成，输出：{output_path}"
 
     def burn_scoreboard(self, src_video: str, output_path: str, png_path: str,
