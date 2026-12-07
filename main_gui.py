@@ -931,6 +931,7 @@ class MainWindow(QMainWindow):
             video_path=fp
         )
         self.clip_svc = ClipService(self.match)
+        self.edt_out.clear()
         self.temp_serve_ts = None
         self.score_a = 0
         self.score_b = 0
@@ -975,6 +976,7 @@ class MainWindow(QMainWindow):
         self.clip_svc = ClipService(self.match)
         self.media_player.setSource(QUrl.fromLocalFile(self.match.video_path))
         self.media_player.setPosition(0)
+        self.edt_out.clear()
         self.edt_team_a.setText(self.match.team_a_name)
         self.edt_team_b.setText(self.match.team_b_name)
 
@@ -1110,7 +1112,7 @@ class MainWindow(QMainWindow):
             title = "渲染失败"
 
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.information(self, title, f"{msg}\n总用时: {elapsed_text}")
+        QMessageBox.information(self, title, f"{msg}")
 
 
 if __name__ == "__main__":
