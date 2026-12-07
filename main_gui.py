@@ -1,4 +1,3 @@
-from datetime import date
 import sys
 import time
 import os
@@ -8,8 +7,8 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QPushButton, QLineEdit, QFileDialog, QTableWidget, QTableWidgetItem,
                                QTextEdit, QLabel, QProgressBar, QSlider, QSizePolicy,
                                QInputDialog, QDialog, QCheckBox, QRadioButton, QButtonGroup,
-                               QComboBox, QDialogButtonBox, QGroupBox, QSpinBox)
-from PySide6.QtCore import Qt, QThread, Signal, QUrl, QTimer, QSize
+                               QComboBox, QDialogButtonBox, QGroupBox, QSpinBox, QDateEdit)
+from PySide6.QtCore import Qt, QThread, Signal, QUrl, QTimer, QSize, QDate
 from PySide6.QtGui import QPixmap, QPainter, QFont, QFontMetrics, QColor, QPen
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -382,6 +381,7 @@ class MainWindow(QMainWindow):
         self.match: MatchInfo | None = None
         self.clip_svc: ClipService | None = None
         self.export_thread: ExportThread | None = None
+        self.render_started_at: float | None = None
 
         self.temp_serve_ts: float | None = None
         self.score_a: int = 0
@@ -484,6 +484,15 @@ class MainWindow(QMainWindow):
         name_input_layout.addWidget(QLabel("B队: "))
         name_input_layout.addWidget(self.edt_team_b)
         right_v_layout.addLayout(name_input_layout)
+
+        match_date_layout = QHBoxLayout()
+        self.edt_match_date = QDateEdit(QDate.currentDate())
+        self.edt_match_date.setCalendarPopup(True)
+        self.edt_match_date.setDisplayFormat("yyyy-MM-dd")
+        match_date_layout.addWidget(QLabel("比赛日期: "))
+        match_date_layout.addWidget(self.edt_match_date)
+        match_date_layout.addStretch(1)
+        right_v_layout.addLayout(match_date_layout)
 
         btn_layout = QHBoxLayout()
         self.btn_serve = QPushButton("记录发球")
@@ -911,7 +920,7 @@ class MainWindow(QMainWindow):
         super().keyReleaseEvent(event)
 
     def on_select_video(self):
-        fp, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频文件 (*.mp4 *.mkv)")
+        fp, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频文件 (*.mp4 *.mkv *.mov)")
         if not fp:
             return
         self.media_player.setSource(QUrl.fromLocalFile(fp))
@@ -990,7 +999,9 @@ class MainWindow(QMainWindow):
             return
         self.match.team_a_name = self.edt_team_a.text().strip()
         self.match.team_b_name = self.edt_team_b.text().strip()
-        fp, _ = QFileDialog.getSaveFileName(self, "保存标记", f"{self.match.team_a_name}_{self.match.team_b_name}_{date.today()}.json", "JSON (*.json)")
+        fp, _ = QFileDialog.getSaveFileName(
+            self, "保存标记", f"{self.get_default_filename_stem()}.json", "JSON (*.json)"
+        )
         if not fp:
             return
         self.match.save(fp)
@@ -999,9 +1010,17 @@ class MainWindow(QMainWindow):
     def on_select_out(self):
         self.match.team_a_name = self.edt_team_a.text().strip()
         self.match.team_b_name = self.edt_team_b.text().strip()
-        fp, _ = QFileDialog.getSaveFileName(self, "输出视频", f"{self.match.team_a_name}_{self.match.team_b_name}_{date.today()}.mp4", "MP4 (*.mp4)")
+        fp, _ = QFileDialog.getSaveFileName(
+            self, "输出视频", f"{self.get_default_filename_stem()}.mp4", "MP4 (*.mp4)"
+        )
         if fp:
             self.edt_out.setText(fp)
+
+    def get_default_filename_stem(self) -> str:
+        team_a = self.edt_team_a.text().strip() or "A"
+        team_b = self.edt_team_b.text().strip() or "B"
+        match_date = self.edt_match_date.date().toString("yyyy-MM-dd")
+        return f"{team_a}_{team_b}_{match_date}"
 
     def refresh_table(self):
         self.table.setRowCount(0)
@@ -1037,6 +1056,7 @@ class MainWindow(QMainWindow):
         if not out_path:
             self.log("请选择输出路径! ")
             return
+        render_started_at = time.perf_counter()
         video_path = self.match.video_path
         team_a = self.edt_team_a.text().strip() or "A队"
         team_b = self.edt_team_b.text().strip() or "B队"
@@ -1045,9 +1065,11 @@ class MainWindow(QMainWindow):
         dlg = ScoreboardDialog(self, video_path, self.match, team_a, team_b, total_dur)
         ret = dlg.exec()
         if ret != QDialog.DialogCode.Accepted:
+            self.render_started_at = None
             self.log("已取消渲染")
             return
         opts = dlg.get_options()
+        self.render_started_at = render_started_at
 
         self.log("开始渲染...( 剪辑+烧录记分牌) " if opts.enabled
              else "开始渲染...")
@@ -1070,11 +1092,25 @@ class MainWindow(QMainWindow):
     def on_render_done(self, ok: bool, msg: str):
         self.log(msg)
         self.btn_render.setEnabled(True)
+        elapsed = 0.0
+        if self.render_started_at is not None:
+            elapsed = time.perf_counter() - self.render_started_at
+            self.render_started_at = None
+        hours = int(elapsed // 3600)
+        minutes = int((elapsed % 3600) // 60)
+        seconds = elapsed % 60
+        elapsed_text = f"{hours:02d}:{minutes:02d}:{seconds:05.2f}"
+        self.log(f"总用时: {elapsed_text}")
         if ok:
             self.progress_bar.setValue(100)
             self.label_eta.setText("预估剩余: 00:00")
+            title = "渲染完成"
         else:
             self.label_eta.setText("预估剩余: --:--")
+            title = "渲染失败"
+
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.information(self, title, f"{msg}\n总用时: {elapsed_text}")
 
 
 if __name__ == "__main__":
