@@ -364,6 +364,15 @@ class ScoreboardDialog(QDialog):
         super().closeEvent(event)
 
 
+class ClickableVideoWidget(QVideoWidget):
+    clicked = Signal()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -394,10 +403,11 @@ class MainWindow(QMainWindow):
 
         self.media_player = QMediaPlayer()
         self.audio_out = QAudioOutput()
-        self.video_widget = QVideoWidget()
+        self.video_widget = ClickableVideoWidget()
         self.video_widget.setAspectRatioMode(Qt.KeepAspectRatio)
         self.media_player.setAudioOutput(self.audio_out)
         self.media_player.setVideoOutput(self.video_widget)
+        self.video_widget.clicked.connect(self.on_play_pause)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -489,7 +499,7 @@ class MainWindow(QMainWindow):
 
         status_layout = QHBoxLayout()
         self.label_mark_status = QLabel("打点状态: 等待按S / 点击[ 记录发球] ")
-        self.label_score = QLabel(f"当前比分 A:{self.score_a} - B:{self.score_b}")
+        self.label_score = QLabel(f"当前比分 {self.score_a} : {self.score_b}")
         status_layout.addWidget(self.label_mark_status)
         status_layout.addWidget(self.label_score)
         right_v_layout.addLayout(status_layout)
@@ -662,12 +672,42 @@ class MainWindow(QMainWindow):
             self.score_b = 0
             self.last_dead_ts = 0.0
         self.temp_serve_ts = None
-        team_a = self.edt_team_a.text().strip()
-        team_b = self.edt_team_b.text().strip()
-        self.label_score.setText(f"当前比分 {team_a}:{self.score_a} - {team_b}:{self.score_b}")
+        self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
         self.label_mark_status.setText("打点状态: 等待按S / 点击[ 记录发球] ")
         self.refresh_table()
         self.log(f"撤销上一回合[{removed.round_id}]")
+
+    def toggle_round_winner(self, row: int):
+        if not self.match or row < 0 or row >= len(self.match.rounds):
+            self.log("请先选择一个有效回合")
+            return
+
+        rounds = self.match.rounds
+        round_info = rounds[row]
+        old_winner = round_info.winner
+        round_info.winner = "B" if old_winner == "A" else "A"
+
+        score_a = rounds[row - 1].score_a if row > 0 else 0
+        score_b = rounds[row - 1].score_b if row > 0 else 0
+        for affected_round in rounds[row:]:
+            if affected_round.winner == "A":
+                score_a += 1
+            else:
+                score_b += 1
+            affected_round.score_a = score_a
+            affected_round.score_b = score_b
+
+        self.score_a = rounds[-1].score_a
+        self.score_b = rounds[-1].score_b
+        self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
+        self.refresh_table()
+        self.table.setCurrentCell(row, 3)
+        self.table.scrollToItem(self.table.item(row, 3))
+        self.setFocus()
+        self.log(
+            f"回合[{round_info.round_id}] 得分方由 {old_winner} 改为 {round_info.winner}; "
+            f"后续比分已重算, 当前比分 {self.score_a}:{self.score_b}"
+        )
 
     def clear_all_marks(self):
         from PySide6.QtWidgets import QMessageBox
@@ -707,6 +747,9 @@ class MainWindow(QMainWindow):
         self.log("✅ 已清空全部标记, 队名还原为 A / B")
 
     def on_table_cell_click(self, row, col):
+        if col == 3:
+            self.toggle_round_winner(row)
+            return
         if col not in (1, 2):
             return
         item = self.table.item(row, col)
@@ -829,6 +872,17 @@ class MainWindow(QMainWindow):
             self.record_serve()
             event.accept()
             return
+        elif key == Qt.Key_R:
+            self.undo_last_round()
+            event.accept()
+            return
+        elif key == Qt.Key_T:
+            if not self.match or not self.match.rounds:
+                self.log("没有可修改得分方的回合")
+            else:
+                self.toggle_round_winner(len(self.match.rounds) - 1)
+            event.accept()
+            return
         elif key == Qt.Key_Left:
             self.hold_direction = -1
             self.current_step = self.base_step
@@ -943,6 +997,8 @@ class MainWindow(QMainWindow):
         self.log(f"标记已保存至 {fp}")
 
     def on_select_out(self):
+        self.match.team_a_name = self.edt_team_a.text().strip()
+        self.match.team_b_name = self.edt_team_b.text().strip()
         fp, _ = QFileDialog.getSaveFileName(self, "输出视频", f"{self.match.team_a_name}_{self.match.team_b_name}_{date.today()}.mp4", "MP4 (*.mp4)")
         if fp:
             self.edt_out.setText(fp)
