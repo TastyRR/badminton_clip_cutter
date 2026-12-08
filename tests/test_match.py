@@ -1,3 +1,4 @@
+from datetime import date
 import pytest
 from models.match import MatchInfo
 from services.match_service import MatchService
@@ -44,8 +45,22 @@ def test_save_load(tmp_path, sample_match):
     svc = MatchService(sample_match)
     svc.add_mark("serve", 10)
     svc.add_mark("score_a",15)
+    sample_match.match_date = date(2026, 11, 29)
     f = tmp_path / "test.match.json"
     sample_match.save(str(f))
     loaded = MatchInfo.load(str(f))
     assert loaded.current_score_a == 1
     assert len(loaded.rounds) == 1
+    assert loaded.match_date == date(2026, 11, 29)
+
+
+def test_legacy_json_defaults_match_date(tmp_path):
+    f = tmp_path / "legacy.match.json"
+    f.write_text(
+        '{"team_a_name":"A","team_b_name":"B","video_path":"video.mp4"}',
+        encoding="utf-8",
+    )
+
+    loaded = MatchInfo.load(str(f))
+
+    assert isinstance(loaded.match_date, date)

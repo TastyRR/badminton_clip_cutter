@@ -3,6 +3,7 @@
 !/models/
 !/services/
 !/tests/
+!/ui/
 !/cli*.py
 !/main_gui.py
 **/__pycache__/
