@@ -1,3 +1,4 @@
+from datetime import date
 from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional, Literal
 
@@ -24,6 +25,7 @@ class MatchInfo(BaseModel):
     team_a_name: str
     team_b_name: str
     video_path: str
+    match_date: date = Field(default_factory=date.today)
     marks: List[Mark] = []
     rounds: List[Round] = []
     current_score_a: int = 0
