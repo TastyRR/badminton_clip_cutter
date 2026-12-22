@@ -8,6 +8,7 @@ from services.clip_service import ClipService
 from ui.export_thread import ExportThread
 from ui.main_window_layout import setup_main_window_layout
 from ui.scoreboard_dialog import ScoreboardDialog
+from ui.round_preview_dialog import RoundPreviewDialog
 from ui.video_widgets import ClickableVideoWidget
 
 class MainWindow(QMainWindow):
@@ -255,6 +256,9 @@ class MainWindow(QMainWindow):
         self.log("✅ 已清空全部标记, 队名还原为 A / B")
 
     def on_table_cell_click(self, row, col):
+        if col == 0:
+            self.open_round_preview(row)
+            return
         if col == 3:
             self.toggle_round_winner(row)
             return
@@ -268,6 +272,16 @@ class MainWindow(QMainWindow):
             self.media_player.setPosition(int(t * 1000))
         except ValueError:
             pass
+
+    def open_round_preview(self, row: int):
+        if not self.match or row < 0 or row >= len(self.match.rounds):
+            self.log("请先选择一个有效回合")
+            return
+        team_a = self.edt_team_a.text().strip() or "A队"
+        team_b = self.edt_team_b.text().strip() or "B队"
+        round_info = self.match.rounds[row]
+        dlg = RoundPreviewDialog(self, self.match, round_info, team_a, team_b)
+        dlg.exec()
         self.setFocus()
 
     def set_round_score(self, idx: int, field: str, val: int):
@@ -541,6 +555,7 @@ class MainWindow(QMainWindow):
             item_sb = QTableWidgetItem(f"{r.score_b}")
             for it in [item_rid, item_s, item_e, item_w, item_sa, item_sb]:
                 it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
+            item_rid.setToolTip("点击预览该回合")
             self.table.setItem(row, 0, item_rid)
             self.table.setItem(row, 1, item_s)
             self.table.setItem(row, 2, item_e)
