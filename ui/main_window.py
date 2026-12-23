@@ -1,7 +1,8 @@
 import re
 import time
 from datetime import date
-from PySide6.QtCore import Qt, QUrl, QTimer, QDate
+from PySide6.QtCore import QEvent, Qt, QUrl, QTimer, QDate
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtWidgets import QMainWindow, QFileDialog, QInputDialog, QDialog, QTableWidgetItem
 from models.match import MatchInfo, Round
@@ -28,18 +29,14 @@ class MainWindow(QMainWindow):
         self.score_b: int = 0
         self.last_dead_ts = 0.0
 
-        self.base_step = 0.5
-        self.max_step = 4.0
-        self.current_step = self.base_step
-        self.key_hold_timer = QTimer()
-        self.key_hold_timer.setInterval(120)
+        self.video_total_sec = 0.0
+        self.key_hold_timer = QTimer(self)
+        self.key_hold_timer.setInterval(1000)
+        self.key_hold_timer.setTimerType(Qt.PreciseTimer)
         self.key_hold_timer.timeout.connect(self.on_key_hold_tick)
         self.hold_direction = 0
-        self.hold_start_time = 0
-        self.accelerate_threshold_ms = 300
-        self.base_rate = 2.0
-        self.max_rate = 4.0
-        self._rate_set = False
+        self.hold_start_time = 0.0
+        self._resume_after_seek = False
 
         self.media_player = QMediaPlayer()
         self._changing_media_source = False
@@ -51,6 +48,7 @@ class MainWindow(QMainWindow):
         self.video_widget.clicked.connect(self.on_play_pause)
 
         setup_main_window_layout(self)
+        self.slider_pos.installEventFilter(self)
 
         self.btn_select_video.clicked.connect(self.on_select_video)
         self.btn_load_json.clicked.connect(self.on_load_json)
@@ -62,6 +60,7 @@ class MainWindow(QMainWindow):
         self.media_player.durationChanged.connect(self.on_player_duration_changed)
         self.media_player.mediaStatusChanged.connect(self.on_media_status_changed)
         self.slider_pos.sliderMoved.connect(self.on_slider_moved)
+        self.slider_pos.clicked.connect(self.on_slider_moved)
 
         self.btn_serve.clicked.connect(self.record_serve)
         self.btn_score_a.clicked.connect(lambda: self.create_round("A"))
@@ -85,32 +84,22 @@ class MainWindow(QMainWindow):
         self.media_player.setPosition(int(new_ts * 1000))
 
     def on_key_hold_tick(self):
-        now = time.time() * 1000
-        held_ms = now - self.hold_start_time
-        print(f"[tick] direction={self.hold_direction}, held={held_ms}")
-        rate = self.base_rate   # 提前定义rate
         if self.hold_direction == 0:
-            self.key_hold_timer.stop()
-            self._rate_set = False
             return
-
-        if held_ms < self.accelerate_threshold_ms:
-            self._rate_set = False
-            return
-
-        if not self._rate_set:
-            # [ 仅一次] 只在这里调用一次 setPlaybackRate
-            print(f"长按加速播放, 倍速={rate:.2f}")
-            if self.hold_direction == -1:
-                self.media_player.setPlaybackRate(-rate)
-            else:
-                self.media_player.setPlaybackRate(rate)
-            self._rate_set = True
+        if self.hold_direction < 0:
+            self.seek_by_second(-2.0)
         else:
-            # 已经设置过倍速, 只打印, 不调用播放器API
-            print(f"长按保持倍速={rate:.2f}")
+            elapsed = time.monotonic() - self.hold_start_time
+            doublings = min(5, max(0, int(elapsed // 2)))
+            self.seek_by_second(0.5 * (2 ** doublings))
 
-
+    def stop_key_hold(self, resume=True):
+        self.key_hold_timer.stop()
+        self.hold_direction = 0
+        if (resume and self._resume_after_seek
+                and self.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState):
+            self.media_player.play()
+        self._resume_after_seek = False
 
     def get_next_round_id(self):
         if not self.match or len(self.match.rounds) == 0:
@@ -376,9 +365,25 @@ class MainWindow(QMainWindow):
             self.log(f"注意: 得分链存在异常 —— {msg}")
         self.setFocus()
 
+    def eventFilter(self, watched, event):
+        if watched is self.slider_pos:
+            if event.type() == QEvent.FocusOut:
+                self.stop_key_hold()
+            elif isinstance(event, QKeyEvent) and event.key() in (Qt.Key_Left, Qt.Key_Right):
+                if event.type() == QEvent.KeyPress:
+                    self.keyPressEvent(event)
+                    return True
+                if event.type() == QEvent.KeyRelease:
+                    self.keyReleaseEvent(event)
+                    return True
+        return super().eventFilter(watched, event)
+
     def keyPressEvent(self, event):
         key = event.key()
         if event.isAutoRepeat():
+            if key in (Qt.Key_Left, Qt.Key_Right):
+                event.accept()
+                return
             return super().keyPressEvent(event)
 
         if key == Qt.Key_Space:
@@ -408,19 +413,19 @@ class MainWindow(QMainWindow):
                 self.toggle_round_winner(len(self.match.rounds) - 1)
             event.accept()
             return
-        elif key == Qt.Key_Left:
-            self.hold_direction = -1
-            self.current_step = self.base_step
-            self.hold_start_time = time.time() * 1000
-            self.seek_by_second(-self.current_step)
-            self.key_hold_timer.start()
-            event.accept()
-            return
-        elif key == Qt.Key_Right:
-            self.hold_direction = 1
-            self.current_step = self.base_step
-            self.hold_start_time = time.time() * 1000
-            self.seek_by_second(self.current_step)
+        elif key in (Qt.Key_Left, Qt.Key_Right):
+            if not self.match:
+                event.accept()
+                return
+            if self.hold_direction == 0:
+                self._resume_after_seek = (
+                    self.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+                )
+                if self._resume_after_seek:
+                    self.media_player.pause()
+            self.hold_direction = -1 if key == Qt.Key_Left else 1
+            self.hold_start_time = time.monotonic()
+            self.seek_by_second(-2.0 if self.hold_direction < 0 else 0.5)
             self.key_hold_timer.start()
             event.accept()
             return
@@ -429,11 +434,17 @@ class MainWindow(QMainWindow):
     def keyReleaseEvent(self, event):
         key = event.key()
         if key in (Qt.Key_Left, Qt.Key_Right):
-            self.key_hold_timer.stop()
-            self.hold_direction = 0
-            self.media_player.setPlaybackRate(1.0)
-            self._rate_set = False
+            if not event.isAutoRepeat():
+                direction = -1 if key == Qt.Key_Left else 1
+                if direction == self.hold_direction:
+                    self.stop_key_hold()
+            event.accept()
+            return
         super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        self.stop_key_hold()
+        super().focusOutEvent(event)
 
     def on_select_video(self):
         fp, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频文件 (*.mp4 *.mkv *.mov)")
@@ -458,6 +469,8 @@ class MainWindow(QMainWindow):
         self.refresh_table()
 
     def load_video_source(self, path: str):
+        self.stop_key_hold(resume=False)
+        self.video_total_sec = 0.0
         self._changing_media_source = True
         try:
             self.media_player.stop()
@@ -481,7 +494,8 @@ class MainWindow(QMainWindow):
             self.media_player.play()
 
     def on_player_pos_changed(self, pos_ms):
-        self.slider_pos.setValue(pos_ms)
+        if not self.slider_pos.isSliderDown():
+            self.slider_pos.setValue(pos_ms)
         dur_ms = self.media_player.duration()
         self.label_time.setText(f"{self.ms2str(pos_ms)} / {self.ms2str(dur_ms)}")
 
