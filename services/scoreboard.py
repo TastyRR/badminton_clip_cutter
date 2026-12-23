@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,9 +10,6 @@ from services.video_encoding import run_ffmpeg_with_video_encoder_fallback, vide
 
 BASE_DIR = Path(__file__).parent.parent
 FFMPEG_EXE = BASE_DIR / "bin" / "ffmpeg.exe"
-TMP_DIR = BASE_DIR / "tmp"
-TMP_DIR.mkdir(exist_ok=True)
-
 POSITIONS = ["左上", "右上", "左下", "右下"]
 ALIGN = {"左上": 7, "右上": 9, "左下": 1, "右下": 3}
 QUALITY_CRF = {"无损": 0, "高": 18, "中": 23, "低": 28}
@@ -131,7 +129,8 @@ def build_overlay_filter(
         width: int, 
         height: int, 
         team_a: str, 
-        team_b: str
+        team_b: str,
+        tmp_dir: Path,
 ) -> tuple[str, list[Path]]:
     """
     单链overlay: 仅在比分变更点生成新记分牌图片, 新图覆盖旧图, 持续到视频末尾
@@ -144,7 +143,7 @@ def build_overlay_filter(
     valid_rounds = [r for r in match.rounds if r.end_ts - r.serve_ts > 0.1]
     if not valid_rounds:
         # 无回合: 一张图全程0:0
-        png_path = TMP_DIR / f"{uuid.uuid4().hex}.png"
+        png_path = tmp_dir / f"{uuid.uuid4().hex}.png"
         draw_scoreboard_png(png_path, width, height, opts, team_a, team_b, 0, 0)
         return f"[0:v][1:v]overlay=x=0:y=0:enable='gte(t,0)'[ov]", [png_path]
 
@@ -172,7 +171,7 @@ def build_overlay_filter(
 
     # 2. 逐个生成图片 + 构建overlay链
     for ts, sa, sb in change_points:
-        png_path = TMP_DIR / f"{uuid.uuid4().hex}.png"
+        png_path = tmp_dir / f"{uuid.uuid4().hex}.png"
         bx, by, _, _ = draw_scoreboard_png(png_path, width, height, opts, team_a, team_b, sa, sb)
         png_list.append(png_path)
         new_label = f"[ov{len(fc_parts)}]"
@@ -215,26 +214,9 @@ def burn_overlay_video(
     第二阶段: 对已经拼接完成的干净视频, 烧录动态切换比分牌
     clean_video: 来自ClipService.render_with_progress(stream_copy=True)输出
     """
-    fc, png_list = build_overlay_filter(match, opts, width, height, team_a, team_b)
-    if not png_list:
-        return False, "没有生成任何比分牌图层"
-
-    # 提取最后输出标签
-    last_segment = fc.split(";")[-1]
-    last_tag = "[" + last_segment.split("[")[-1]
-
     creationflags = 0
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-    def build_command(encoder: str) -> list[str]:
-        cmd = [str(ffmpeg), "-y", "-hide_banner", "-i", clean_video]
-        for png_path in png_list:
-            cmd.extend(["-i", str(png_path)])
-        cmd += ["-filter_complex", fc, "-map", last_tag, "-map", "0:a?"]
-        cmd += video_encoder_args(encoder, crf)
-        cmd += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", out_video]
-        return cmd
 
     def on_progress_line(line: str):
         if progress_cb and total_dur > 0:
@@ -243,18 +225,28 @@ def burn_overlay_video(
                 h, mi, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
                 progress_cb(h * 3600 + mi * 60 + sec)
 
-    try:
+    with tempfile.TemporaryDirectory(prefix="badminton-scoreboard-") as tmp:
+        fc, png_list = build_overlay_filter(match, opts, width, height, team_a, team_b, Path(tmp))
+        if not png_list:
+            return False, "没有生成任何比分牌图层"
+
+        last_segment = fc.split(";")[-1]
+        last_tag = "[" + last_segment.split("[")[-1]
+
+        def build_command(encoder: str) -> list[str]:
+            cmd = [str(ffmpeg), "-y", "-hide_banner", "-i", clean_video]
+            for png_path in png_list:
+                cmd.extend(["-i", str(png_path)])
+            cmd += ["-filter_complex", fc, "-map", last_tag, "-map", "0:a?"]
+            cmd += video_encoder_args(encoder, crf)
+            cmd += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", out_video]
+            return cmd
+
         ok, encoder, detail = run_ffmpeg_with_video_encoder_fallback(
             build_command,
             line_callback=on_progress_line,
             creationflags=creationflags,
         )
-    finally:
-        for p in png_list:
-            try:
-                p.unlink(missing_ok=True)
-            except Exception:
-                pass
 
     if not ok:
         return False, f"烧录失败: {detail}"
@@ -276,29 +268,27 @@ def generate_preview_image(video_path: str, ass_path: str, out_preview_img: str,
     else:
         s0, e0, sa0, sb0 = timeline[0]
 
-    png_tmp = TMP_DIR / f"{uuid.uuid4().hex}.png"
-    bx, by, _, _ = draw_scoreboard_png(png_tmp, width, height, opts, team_a, team_b, sa0, sb0)
-
-    cmd = [
-        str(ffmpeg), "-y",
-        "-i", video_path,
-        "-i", str(png_tmp),
-        "-filter_complex", f"[0:v][1:v]overlay=x={bx}:y={by},select=gte(t\\,3)",
-        "-frames:v", "1",
-        out_preview_img
-    ]
     creationflags = 0
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", creationflags=creationflags)
-        _, err = proc.communicate()
-        proc.wait()
-        png_tmp.unlink(missing_ok=True)
-        if proc.returncode != 0:
-            return False, f"预览图生成失败: {err.strip()[-120:]}"
-        if not Path(out_preview_img).exists():
-            return False, "预览文件未生成"
-        return True, out_preview_img
-    except FileNotFoundError:
-        return False, f"ffmpeg不存在: {ffmpeg}"
+        with tempfile.TemporaryDirectory(prefix="badminton-preview-") as tmp:
+            png_tmp = Path(tmp) / "scoreboard.png"
+            bx, by, _, _ = draw_scoreboard_png(png_tmp, width, height, opts, team_a, team_b, sa0, sb0)
+            cmd = [
+                str(ffmpeg), "-y",
+                "-i", video_path,
+                "-i", str(png_tmp),
+                "-filter_complex", f"[0:v][1:v]overlay=x={bx}:y={by},select=gte(t\\,3)",
+                "-frames:v", "1",
+                out_preview_img
+            ]
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", creationflags=creationflags)
+            _, err = proc.communicate()
+            if proc.returncode != 0:
+                return False, f"预览图生成失败: {err.strip()[-120:]}"
+            if not Path(out_preview_img).exists():
+                return False, "预览文件未生成"
+            return True, out_preview_img
+    except OSError as exc:
+        return False, f"预览图生成失败: {exc}"

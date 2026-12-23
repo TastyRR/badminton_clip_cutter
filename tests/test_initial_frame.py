@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 from models.match import MatchInfo, Round
 from ui.main_window import MainWindow
 from ui.round_preview_dialog import RoundPreviewDialog
+from ui.scoreboard_dialog import ScoreboardDialog
 
 
 @pytest.fixture(scope="module")
@@ -179,6 +180,35 @@ def test_round_preview_displays_round_start(app, video):
         assert dialog.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
     finally:
         dialog.media_player.stop()
+        dialog.close()
+
+
+def test_scoreboard_background_uses_user_temp(app, video, tmp_path, mocker):
+    temp_root = tmp_path / "user-temp"
+    temp_root.mkdir()
+    mocker.patch("tempfile.tempdir", str(temp_root))
+    match = MatchInfo(team_a_name="A", team_b_name="B", video_path=str(video))
+    dialog = ScoreboardDialog(None, str(video), match, "A", "B", 2)
+    try:
+        dialog.load_background_frame()
+        assert dialog.bg_pix is not None
+        assert not dialog.bg_pix.isNull()
+        assert not list(temp_root.iterdir())
+    finally:
+        dialog.close()
+
+
+def test_scoreboard_background_failure_is_visible(app, video, mocker):
+    match = MatchInfo(team_a_name="A", team_b_name="B", video_path=str(video))
+    dialog = ScoreboardDialog(None, str(video), match, "A", "B", 2)
+    mocker.patch(
+        "ui.scoreboard_dialog.subprocess.run",
+        return_value=SimpleNamespace(returncode=1, stderr="ffmpeg failed"),
+    )
+    try:
+        dialog.load_background_frame()
+        assert "ffmpeg failed" in dialog.tip.text()
+    finally:
         dialog.close()
 
 

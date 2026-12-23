@@ -6,5 +6,8 @@
 !/ui/
 !/cli*.py
 !/main_gui.py
+!/LICENSE
+!/README.md
+!/THIRD_PARTY_NOTICES.md
 **/__pycache__/
 *.py[cod]
