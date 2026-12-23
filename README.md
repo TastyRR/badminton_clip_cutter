@@ -11,12 +11,12 @@
 
 ## 运行
 
-当前为源码运行方式，尚未提供安装包。已在 Windows、Python 3.12 环境下使用。
+当前尚未发布安装包。源码已在 Windows、Python 3.12 环境下使用。
 
 1. 安装 Python 3.12，并在项目目录中安装依赖：
 
    ```powershell
-   python -m pip install PySide6 pydantic Pillow
+   python -m pip install -e .
    ```
 
 2. 准备可在 Windows 上运行的 `ffmpeg.exe` 和 `ffprobe.exe`，放入项目的 `bin` 目录。
@@ -26,6 +26,36 @@
    ```powershell
    python main_gui.py
    ```
+
+## 构建 Windows 安装包
+
+项目版本和 Python 依赖维护在 `pyproject.toml`；发布新版本时修改其中的
+`version`。PyInstaller 将程序及依赖打包，Inno Setup 6 将其制作为安装程序。
+
+1. 在 Windows x64 安装 Python 3.12 和 [Inno Setup 6](https://jrsoftware.org/isinfo.php)。
+2. 在项目目录创建虚拟环境并安装构建依赖：
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -e ".[build]"
+   ```
+
+3. 将经过验证的 `ffmpeg.exe` 和 `ffprobe.exe` 放到 `bin` 目录。
+4. 构建安装包：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\packaging\build-installer.ps1
+   ```
+
+安装包位于 `dist`，默认安装到当前用户目录，不需要安装 Python 或联网。
+如 Inno Setup 不在默认位置，可加 `-Iscc "完整路径\ISCC.exe"`。
+构建不会覆盖已有的同版本安装包；请先移走旧文件。安装包体积取决于
+FFmpeg 构建，必须在真实 Windows 环境中验证功能。
+目前只固定了直接 Python 依赖及 PyInstaller 版本，间接依赖和 FFmpeg
+构建未由配置锁定；准备正式发布时还需固定并核验完整构建环境。
+
+**注意：生成安装包不等于已满足分发要求。** 对外发布前仍须完成
+[第三方许可证及源码检查](THIRD_PARTY_NOTICES.md)，并测试无 NVIDIA 显卡的电脑。
 
 ## 使用方法
 
