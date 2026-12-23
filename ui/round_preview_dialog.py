@@ -27,7 +27,7 @@ from services.round_preview import (
 )
 from services.scoreboard import ScoreboardOptions
 from ui.export_thread import ExportThread
-from ui.video_widgets import Keep169RatioWidget
+from ui.video_widgets import Keep169RatioWidget, VideoPositionSlider
 class RoundPreviewCanvas(QWidget):
     def __init__(self, team_a: str, team_b: str, round_info: Round, parent=None):
         super().__init__(parent)
@@ -194,7 +194,7 @@ class RoundPreviewDialog(QDialog):
         playback = QHBoxLayout()
         self.btn_play = QPushButton("播放")
         self.btn_play.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider = VideoPositionSlider()
         self.slider.setRange(0, max(0, int((round_info.end_ts - round_info.serve_ts) * 1000)))
         self.label_time = QLabel("00:00 / " + format_mmss(self.slider.maximum()))
         playback.addWidget(self.btn_play)
@@ -241,6 +241,7 @@ class RoundPreviewDialog(QDialog):
         self.btn_export.clicked.connect(self.export_round)
         self.btn_close.clicked.connect(self.reject)
         self.slider.sliderMoved.connect(self.seek_relative)
+        self.slider.clicked.connect(self.seek_relative)
         self.media_player.positionChanged.connect(self.on_position_changed)
         self.media_player.mediaStatusChanged.connect(self.on_media_status_changed)
         self.chk_scoreboard.toggled.connect(self.update_overlay)
@@ -289,9 +290,10 @@ class RoundPreviewDialog(QDialog):
                 self.round_info,
                 False,
             )
-        self.slider.blockSignals(True)
-        self.slider.setValue(relative_ms)
-        self.slider.blockSignals(False)
+        if not self.slider.isSliderDown():
+            self.slider.blockSignals(True)
+            self.slider.setValue(relative_ms)
+            self.slider.blockSignals(False)
         duration_ms = max(0, end_ms - start_ms)
         self.label_time.setText(
             f"{format_mmss(relative_ms)} / {format_mmss(duration_ms)}"
