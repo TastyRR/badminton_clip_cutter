@@ -1,3 +1,4 @@
+import re
 import time
 from datetime import date
 from PySide6.QtCore import Qt, QUrl, QTimer, QDate
@@ -41,6 +42,7 @@ class MainWindow(QMainWindow):
         self._rate_set = False
 
         self.media_player = QMediaPlayer()
+        self._changing_media_source = False
         self.audio_out = QAudioOutput()
         self.video_widget = ClickableVideoWidget()
         self.video_widget.setAspectRatioMode(Qt.KeepAspectRatio)
@@ -58,6 +60,7 @@ class MainWindow(QMainWindow):
         self.btn_play.clicked.connect(self.on_play_pause)
         self.media_player.positionChanged.connect(self.on_player_pos_changed)
         self.media_player.durationChanged.connect(self.on_player_duration_changed)
+        self.media_player.mediaStatusChanged.connect(self.on_media_status_changed)
         self.slider_pos.sliderMoved.connect(self.on_slider_moved)
 
         self.btn_serve.clicked.connect(self.record_serve)
@@ -436,8 +439,7 @@ class MainWindow(QMainWindow):
         fp, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频文件 (*.mp4 *.mkv *.mov)")
         if not fp:
             return
-        self.media_player.setSource(QUrl.fromLocalFile(fp))
-        self.media_player.setPosition(0)
+        self.load_video_source(fp)
         self.match = MatchInfo(
             team_a_name=self.edt_team_a.text().strip(),
             team_b_name=self.edt_team_b.text().strip(),
@@ -454,8 +456,23 @@ class MainWindow(QMainWindow):
         self.label_score.setText(f"当前比分 {self.score_a} : {self.score_b}")
         self.log(f"已加载源视频: {fp}")
         self.refresh_table()
-        QTimer.singleShot(50, self.video_widget.update)
-        QTimer.singleShot(100, self.video_widget.repaint)
+
+    def load_video_source(self, path: str):
+        self._changing_media_source = True
+        try:
+            self.media_player.stop()
+            self.media_player.setSource(QUrl.fromLocalFile(path))
+        finally:
+            self._changing_media_source = False
+        if self.media_player.mediaStatus() == QMediaPlayer.MediaStatus.LoadedMedia:
+            self.on_media_status_changed(QMediaPlayer.MediaStatus.LoadedMedia)
+
+    def on_media_status_changed(self, status):
+        if (not self._changing_media_source
+                and status == QMediaPlayer.MediaStatus.LoadedMedia
+                and self.media_player.playbackState() == QMediaPlayer.PlaybackState.StoppedState):
+            self.media_player.setPosition(0)
+            self.media_player.pause()
 
     def on_play_pause(self):
         if self.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -488,8 +505,7 @@ class MainWindow(QMainWindow):
             return
         self.match = MatchInfo.load(fp)
         self.clip_svc = ClipService(self.match)
-        self.media_player.setSource(QUrl.fromLocalFile(self.match.video_path))
-        self.media_player.setPosition(0)
+        self.load_video_source(self.match.video_path)
         self.edt_out.clear()
         self.edt_team_a.setText(self.match.team_a_name)
         self.edt_team_b.setText(self.match.team_b_name)
@@ -538,7 +554,7 @@ class MainWindow(QMainWindow):
         team_a = self.edt_team_a.text().strip() or "A"
         team_b = self.edt_team_b.text().strip() or "B"
         match_date = self.edt_match_date.date().toString("yyyy-MM-dd")
-        return f"{team_a}_{team_b}_{match_date}"
+        return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", f"{team_a}_{team_b}_{match_date}")
 
     def refresh_table(self):
         self.table.setRowCount(0)

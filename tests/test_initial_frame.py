@@ -1,0 +1,199 @@
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtMultimedia import QMediaPlayer
+from PySide6.QtWidgets import QApplication
+
+from models.match import MatchInfo, Round
+from ui.main_window import MainWindow
+from ui.round_preview_dialog import RoundPreviewDialog
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def video(tmp_path):
+    ffmpeg = Path(__file__).resolve().parent.parent / "bin" / "ffmpeg.exe"
+    if not ffmpeg.exists():
+        pytest.skip("Project FFmpeg is unavailable")
+    path = tmp_path / "sample.mp4"
+    subprocess.run(
+        [
+            str(ffmpeg), "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=160x90:rate=10:duration=2", "-c:v", "libx264",
+            "-pix_fmt", "yuv420p", str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def wait_for_frame(sink, start):
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    frames = []
+
+    def received(frame):
+        if frame.isValid():
+            frames.append(frame.startTime() / 1000)
+            loop.quit()
+
+    sink.videoFrameChanged.connect(received)
+    timer.start(10000)
+    start()
+    if not frames:
+        loop.exec()
+    sink.videoFrameChanged.disconnect(received)
+    assert frames, "No video frame received"
+    return frames[0]
+
+
+@pytest.mark.parametrize("load_json", [False, True])
+def test_main_window_displays_initial_frame(app, video, tmp_path, load_json):
+    window = MainWindow()
+    try:
+        if load_json:
+            path = tmp_path / "match.json"
+            MatchInfo(team_a_name="A", team_b_name="B", video_path=str(video)).save(str(path))
+            load = window.on_load_json
+        else:
+            path = video
+            load = window.on_select_video
+        with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+            timestamp = wait_for_frame(window.video_widget.videoSink(), load)
+        assert abs(timestamp) < 100
+        assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+        assert window.media_player.position() == 0
+    finally:
+        window.media_player.stop()
+        window.close()
+
+
+@pytest.mark.parametrize("playing", [False, True])
+@pytest.mark.parametrize("load_json", [False, True])
+def test_reloading_video_displays_new_first_frame(app, video, tmp_path, playing, load_json):
+    ffmpeg = Path(__file__).resolve().parent.parent / "bin" / "ffmpeg.exe"
+    second_video = tmp_path / "second.mp4"
+    subprocess.run(
+        [
+            str(ffmpeg), "-v", "error", "-f", "lavfi", "-i",
+            "color=c=red:size=160x90:rate=10:duration=2", "-c:v", "libx264",
+            "-pix_fmt", "yuv420p", str(second_video),
+        ],
+        check=True,
+    )
+    window = MainWindow()
+    try:
+        with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(video), "")):
+            wait_for_frame(window.video_widget.videoSink(), window.on_select_video)
+        if playing:
+            window.media_player.play()
+        if load_json:
+            path = tmp_path / "second.json"
+            MatchInfo(team_a_name="A", team_b_name="B", video_path=str(second_video)).save(str(path))
+            load = window.on_load_json
+        else:
+            path = second_video
+            load = window.on_select_video
+        sink = window.video_widget.videoSink()
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        frames = []
+
+        def received(frame):
+            image = frame.toImage()
+            if not image.isNull():
+                color = image.pixelColor(image.width() // 2, image.height() // 2)
+                if color.red() > 200 and color.green() < 30 and color.blue() < 30:
+                    frames.append(frame.startTime() / 1000)
+                    loop.quit()
+
+        sink.videoFrameChanged.connect(received)
+        timer.start(5000)
+        with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+            load()
+        if not frames:
+            loop.exec()
+        sink.videoFrameChanged.disconnect(received)
+        assert frames, "New video did not display a frame"
+        assert abs(frames[0]) < 100
+        assert window.media_player.position() == 0
+        assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+    finally:
+        window.media_player.stop()
+        window.close()
+
+
+@pytest.mark.parametrize("load_json", [False, True])
+def test_reloading_same_video_displays_first_frame(app, video, tmp_path, load_json):
+    window = MainWindow()
+    try:
+        with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(video), "")):
+            wait_for_frame(window.video_widget.videoSink(), window.on_select_video)
+        wait_for_frame(window.video_widget.videoSink(), lambda: window.media_player.setPosition(1000))
+        if load_json:
+            path = tmp_path / "match.json"
+            MatchInfo(team_a_name="A", team_b_name="B", video_path=str(video)).save(str(path))
+            load = window.on_load_json
+        else:
+            path = video
+            load = window.on_select_video
+        with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+            timestamp = wait_for_frame(window.video_widget.videoSink(), load)
+        assert abs(timestamp) < 100
+        assert window.media_player.position() == 0
+        assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+    finally:
+        window.media_player.stop()
+        window.close()
+
+
+def test_round_preview_displays_round_start(app, video):
+    round_info = Round(round_id=1, serve_ts=1, end_ts=1.8, winner="A", score_a=1, score_b=0)
+    match = MatchInfo(team_a_name="A", team_b_name="B", video_path=str(video), rounds=[round_info])
+    dialog = RoundPreviewDialog(None, match, round_info, "A", "B")
+    try:
+        timestamp = wait_for_frame(dialog.video_sink, lambda: None)
+        assert abs(timestamp - 1000) <= 100
+        assert not dialog.video_canvas.frame.isNull()
+        assert dialog.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+        assert dialog.media_player.position() == 1000
+        dialog.toggle_playback()
+        assert dialog.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        dialog.toggle_playback()
+        assert dialog.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+    finally:
+        dialog.media_player.stop()
+        dialog.close()
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [MainWindow.on_media_status_changed, RoundPreviewDialog.on_media_status_changed],
+)
+def test_loading_does_not_interrupt_requested_playback(handler):
+    player = Mock()
+    player.playbackState.return_value = QMediaPlayer.PlaybackState.PlayingState
+    window = SimpleNamespace(
+        media_player=player,
+        round_info=SimpleNamespace(serve_ts=1),
+        _changing_media_source=False,
+    )
+    handler(window, QMediaPlayer.MediaStatus.LoadedMedia)
+    player.setPosition.assert_not_called()
+    player.pause.assert_not_called()

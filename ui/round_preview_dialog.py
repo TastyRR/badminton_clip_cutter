@@ -1,7 +1,7 @@
 from pathlib import Path
 import time
 
-from PySide6.QtCore import Qt, QUrl, QTimer
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QPainter, QFont, QFontMetrics, QColor, QImage
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from PySide6.QtWidgets import (
@@ -242,19 +242,22 @@ class RoundPreviewDialog(QDialog):
         self.btn_close.clicked.connect(self.reject)
         self.slider.sliderMoved.connect(self.seek_relative)
         self.media_player.positionChanged.connect(self.on_position_changed)
+        self.media_player.mediaStatusChanged.connect(self.on_media_status_changed)
         self.chk_scoreboard.toggled.connect(self.update_overlay)
         self.cmb_position.currentTextChanged.connect(self.update_overlay)
         self.slider_size.valueChanged.connect(self.update_overlay)
 
         self.media_player.setSource(QUrl.fromLocalFile(str(Path(match.video_path).resolve())))
-        QTimer.singleShot(100, self.seek_to_round_start)
         self.update_overlay()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
 
-    def seek_to_round_start(self):
-        self.media_player.setPosition(int(self.round_info.serve_ts * 1000))
+    def on_media_status_changed(self, status):
+        if (status == QMediaPlayer.MediaStatus.LoadedMedia
+                and self.media_player.playbackState() == QMediaPlayer.PlaybackState.StoppedState):
+            self.media_player.setPosition(int(self.round_info.serve_ts * 1000))
+            self.media_player.pause()
 
     def toggle_playback(self):
         if self.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
