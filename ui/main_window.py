@@ -31,7 +31,7 @@ class MainWindow(QMainWindow):
 
         self.video_total_sec = 0.0
         self.key_hold_timer = QTimer(self)
-        self.key_hold_timer.setInterval(1000)
+        self.key_hold_timer.setInterval(500)
         self.key_hold_timer.setTimerType(Qt.PreciseTimer)
         self.key_hold_timer.timeout.connect(self.on_key_hold_tick)
         self.hold_direction = 0

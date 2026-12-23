@@ -48,15 +48,15 @@ def test_short_press_seeks_once(window, key, step):
 @pytest.mark.parametrize(
     ("key", "expected"),
     [
-        (Qt.Key_Left, [-2.0] * 13),
-        (Qt.Key_Right, [0.5, 0.5, 1, 1, 2, 2, 4, 4, 8, 8, 16, 16, 16]),
+        (Qt.Key_Left, [-2.0] * 12),
+        (Qt.Key_Right, [0.5, 0.5, 0.5, 0.5, 1, 1, 1, 2, 8, 8, 16, 16]),
     ],
 )
-def test_hold_seeks_every_second_with_expected_acceleration(window, key, expected):
+def test_hold_seeks_every_half_second_with_expected_acceleration(window, key, expected):
     with patch.object(window, "seek_by_second") as seek:
         window.keyPressEvent(key_event(QEvent.KeyPress, key))
-        assert window.key_hold_timer.interval() == 1000
-        for elapsed in range(1, 13):
+        assert window.key_hold_timer.interval() == 500
+        for elapsed in (0.5, 1, 1.5, 2, 2.5, 3.5, 4, 8, 9.5, 10, 12):
             window.hold_start_time = time.monotonic() - elapsed
             window.on_key_hold_tick()
         window.keyReleaseEvent(key_event(QEvent.KeyRelease, key))
@@ -117,7 +117,7 @@ def test_hold_timer_actually_repeats(window):
         window.keyPressEvent(key_event(QEvent.KeyPress, Qt.Key_Left))
         QTest.qWait(1200)
         window.keyReleaseEvent(key_event(QEvent.KeyRelease, Qt.Key_Left))
-    assert seek.call_args_list == [call(-2.0), call(-2.0)]
+    assert seek.call_args_list == [call(-2.0), call(-2.0), call(-2.0)]
 
 
 @pytest.mark.parametrize("playing", [False, True])

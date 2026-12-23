@@ -27,8 +27,9 @@ def setup_main_window_layout(window):
     window.btn_play.setFocusPolicy(Qt.NoFocus)
     window.slider_pos = VideoPositionSlider()
     window.slider_pos.setToolTip(
-        "方向键左：后退 2 秒，长按每秒后退 2 秒\n"
-        "方向键右：前进 0.5 秒，长按每 2 秒翻倍，最多每秒前进 16 秒\n"
+        "方向键左：后退 2 秒，长按每 0.5 秒后退 2 秒\n"
+        "方向键右：前进 0.5 秒，长按每 0.5 秒跳转一次，"
+        "每 2 秒幅度翻倍，单次最多前进 16 秒\n"
         "按住时暂停播放，松开后恢复原播放状态"
     )
     window.label_time = QLabel("00:00 / 00:00")

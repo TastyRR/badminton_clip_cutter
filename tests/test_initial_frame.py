@@ -100,7 +100,7 @@ def test_shortcuts_seek_loaded_video_without_changing_playback_state(app, video)
         send_key(QEvent.KeyPress, Qt.Key_Right)
         QTest.qWait(1200)
         send_key(QEvent.KeyRelease, Qt.Key_Right)
-        assert 900 <= window.media_player.position() <= 1100
+        assert 1400 <= window.media_player.position() <= 1600
         assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
 
         window.media_player.play()
