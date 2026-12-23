@@ -108,6 +108,7 @@ def setup_main_window_layout(window):
     right_v_layout.addLayout(status_layout)
 
     window.table = QTableWidget()
+    window.table.verticalHeader().hide()
     window.table.setColumnCount(6)
     window.table.setHorizontalHeaderLabels(["回合数", "开始时间", "结束时间", "得分方", "A队分数", "B队分数"])
     window.table.setFocusPolicy(Qt.NoFocus)
