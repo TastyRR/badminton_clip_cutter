@@ -1,8 +1,8 @@
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit,
                                QTableWidget, QTableWidgetItem, QTextEdit, QLabel,
-                               QProgressBar, QSlider, QFileDialog, QDateEdit)
-from ui.video_widgets import Keep169RatioWidget
+                               QProgressBar, QFileDialog, QDateEdit)
+from ui.video_widgets import Keep169RatioWidget, VideoPositionSlider
 
 
 def setup_main_window_layout(window):
@@ -25,7 +25,13 @@ def setup_main_window_layout(window):
     play_layout = QHBoxLayout()
     window.btn_play = QPushButton("播放/暂停")
     window.btn_play.setFocusPolicy(Qt.NoFocus)
-    window.slider_pos = QSlider(Qt.Horizontal)
+    window.slider_pos = VideoPositionSlider()
+    window.slider_pos.setToolTip(
+        "方向键左：后退 2 秒，长按每 0.5 秒后退 2 秒\n"
+        "方向键右：前进 0.5 秒，长按每 0.5 秒跳转一次，"
+        "每 2 秒幅度翻倍，单次最多前进 16 秒\n"
+        "按住时暂停播放，松开后恢复原播放状态"
+    )
     window.label_time = QLabel("00:00 / 00:00")
     play_layout.addWidget(window.btn_play)
     play_layout.addWidget(window.slider_pos, stretch=1)

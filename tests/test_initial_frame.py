@@ -8,8 +8,10 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, QTimer, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtMultimedia import QMediaPlayer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from models.match import MatchInfo, Round
@@ -77,6 +79,71 @@ def test_main_window_displays_initial_frame(app, video, tmp_path, load_json):
         assert abs(timestamp) < 100
         assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
         assert window.media_player.position() == 0
+    finally:
+        window.media_player.stop()
+        window.close()
+
+
+def test_shortcuts_seek_loaded_video_without_changing_playback_state(app, video):
+    window = MainWindow()
+    try:
+        with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(video), "")):
+            wait_for_frame(window.video_widget.videoSink(), window.on_select_video)
+
+        def send_key(event_type, key):
+            event = QKeyEvent(event_type, key, Qt.NoModifier)
+            if event_type == QEvent.KeyPress:
+                window.keyPressEvent(event)
+            else:
+                window.keyReleaseEvent(event)
+
+        send_key(QEvent.KeyPress, Qt.Key_Right)
+        QTest.qWait(1200)
+        send_key(QEvent.KeyRelease, Qt.Key_Right)
+        assert 1400 <= window.media_player.position() <= 1600
+        assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+
+        window.media_player.play()
+        QTest.qWait(100)
+        send_key(QEvent.KeyPress, Qt.Key_Left)
+        assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+        assert window.media_player.position() == 0
+        send_key(QEvent.KeyRelease, Qt.Key_Left)
+        assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+    finally:
+        window.media_player.stop()
+        window.close()
+
+
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("playing", [False, True])
+def test_timeline_click_seeks_loaded_video(app, video, preview, playing):
+    if preview:
+        round_info = Round(round_id=1, serve_ts=0.2, end_ts=1.8, winner="A", score_a=1, score_b=0)
+        match = MatchInfo(team_a_name="A", team_b_name="B", video_path=str(video), rounds=[round_info])
+        window = RoundPreviewDialog(None, match, round_info, "A", "B")
+        window.show()
+        wait_for_frame(window.video_sink, lambda: None)
+        slider = window.slider
+        expected = 0.2 + 0.65 * 1.6
+    else:
+        window = MainWindow()
+        window.show()
+        with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(video), "")):
+            wait_for_frame(window.video_widget.videoSink(), window.on_select_video)
+        slider = window.slider_pos
+        expected = 0.65 * 2
+    try:
+        if playing:
+            window.media_player.play()
+            QTest.qWait(100)
+        QTest.mouseClick(
+            slider, Qt.LeftButton, Qt.NoModifier,
+            QPoint(slider.width() * 65 // 100, slider.height() // 2),
+        )
+        assert abs(window.media_player.position() / 1000 - expected) < 0.1
+        state = QMediaPlayer.PlaybackState.PlayingState if playing else QMediaPlayer.PlaybackState.PausedState
+        assert window.media_player.playbackState() == state
     finally:
         window.media_player.stop()
         window.close()
