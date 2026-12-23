@@ -31,6 +31,7 @@
 
 项目版本和 Python 依赖维护在 `pyproject.toml`；发布新版本时修改其中的
 `version`。PyInstaller 将程序及依赖打包，Inno Setup 6 将其制作为安装程序。
+各版本的变化见 [版本记录](CHANGELOG.md)。
 
 1. 在 Windows x64 安装 Python 3.12 和 [Inno Setup 6](https://jrsoftware.org/isinfo.php)。
 2. 在项目目录创建虚拟环境并安装构建依赖：
