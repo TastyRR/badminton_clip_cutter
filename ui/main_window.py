@@ -481,9 +481,10 @@ class MainWindow(QMainWindow):
             self.on_media_status_changed(QMediaPlayer.MediaStatus.LoadedMedia)
 
     def on_media_status_changed(self, status):
-        if (not self._changing_media_source
-                and status == QMediaPlayer.MediaStatus.LoadedMedia
-                and self.media_player.playbackState() == QMediaPlayer.PlaybackState.StoppedState):
+        if self._changing_media_source or status != QMediaPlayer.MediaStatus.LoadedMedia:
+            return
+        self.on_player_duration_changed(self.media_player.duration())
+        if self.media_player.playbackState() == QMediaPlayer.PlaybackState.StoppedState:
             self.media_player.setPosition(0)
             self.media_player.pause()
 
