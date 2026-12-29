@@ -1,13 +1,13 @@
 import os
 import subprocess
-import uuid
+import tempfile
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap, QPainter, QFont, QFontMetrics, QColor, QPen
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QLabel, QCheckBox,
                                QGroupBox, QRadioButton, QButtonGroup, QSlider,
                                QComboBox, QDialogButtonBox)
-from services.scoreboard import ScoreboardOptions, POSITIONS, TMP_DIR, FFMPEG_EXE
+from services.scoreboard import ScoreboardOptions, POSITIONS, FFMPEG_EXE
 
 class ScoreboardDialog(QDialog):
     def __init__(self, parent, video_path: str, match, team_a: str, team_b: str, total_dur: float):
@@ -125,41 +125,37 @@ class ScoreboardDialog(QDialog):
         )
 
     def load_background_frame(self):
-        import uuid
-        tmp_filename = f"bg_{uuid.uuid4()}.png"
-        tmp_png_abs = str(TMP_DIR / tmp_filename)
         video_abs = str(Path(self.video_path).resolve())
-
-        cmd = [
-            str(FFMPEG_EXE), "-y",
-            "-i", video_abs,
-            "-vf", "select=gte(n\\,0)",
-            "-frames:v", "1",
-            tmp_filename
-        ]
         creationflags = 0
         if os.name == "nt":
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        error = ""
         try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(TMP_DIR),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=creationflags,
-                text=True,
-                errors="replace"
-            )
-            proc.communicate()
-            pix = QPixmap(tmp_png_abs)
-            if not pix.isNull():
-                self.bg_pix = pix
-        except Exception:
-            pass
-        try:
-            os.unlink(tmp_png_abs)
-        except Exception:
-            pass
+            with tempfile.TemporaryDirectory(prefix="badminton-background-") as tmp:
+                tmp_png = Path(tmp) / "background.png"
+                cmd = [
+                    str(FFMPEG_EXE), "-y",
+                    "-i", video_abs,
+                    "-vf", "select=gte(n\\,0)",
+                    "-frames:v", "1",
+                    str(tmp_png),
+                ]
+                proc = subprocess.run(
+                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    creationflags=creationflags, text=True, errors="replace",
+                )
+                if proc.returncode != 0:
+                    error = proc.stderr.strip()[-300:] or f"ffmpeg 返回码: {proc.returncode}"
+                else:
+                    pix = QPixmap(str(tmp_png))
+                    if pix.isNull():
+                        error = "无法加载提取的视频帧"
+                    else:
+                        self.bg_pix = pix
+        except OSError as exc:
+            error = str(exc)
+        if error:
+            self.tip.setText(f"{self.tip.text()}\n背景帧加载失败: {error}")
         self.render_preview()
 
     def render_preview(self):

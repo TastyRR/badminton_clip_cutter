@@ -1,4 +1,6 @@
 import os
+import tempfile
+from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from services.scoreboard import QUALITY_CRF, burn_overlay_video, probe_size
 
@@ -31,53 +33,51 @@ class ExportThread(QThread):
         self._emit(20 + 80 * frac, cur_sec)
 
     def run(self):
-        out_dir = os.path.dirname(os.path.abspath(self.out_path)) or "."
-        base = os.path.splitext(os.path.basename(self.out_path))[0]
-        clean_path = os.path.join(out_dir, f"__clean_{base}.mp4")
+        output = Path(self.out_path).absolute()
+        source = self.clip_svc.src_video
         crf = QUALITY_CRF.get(self.opts.quality, 23)
         try:
-            if not self.opts.enabled:
-                ok, msg = self.clip_svc.render_with_progress(
-                    self.out_path, False, crf,
-                    total_dur=self.total,
-                    progress_callback=lambda c: self._emit(100.0 * c / self.total, c)
-                )
-                self.finished_signal.emit(ok, msg if ok else f"导出失败: {msg}")
+            if (output.resolve() == source.resolve()
+                    or (output.exists() and source.exists() and os.path.samefile(output, source))):
+                self.finished_signal.emit(False, "导出失败: 输出路径不能与源视频相同")
                 return
 
-            ok, msg = self.clip_svc.render_with_progress(
-                clean_path, False, min(crf, 18),
-                total_dur=self.total,
-                progress_callback=self._p1
-            )
-            if not ok:
-                self.finished_signal.emit(False, f"拼接失败: {msg}")
-                return
+            with tempfile.TemporaryDirectory(prefix=".badminton-export-", dir=str(output.parent)) as tmp:
+                temp_output = str(Path(tmp) / "output.mp4")
+                if not self.opts.enabled:
+                    ok, msg = self.clip_svc.render_with_progress(
+                        temp_output, False, crf,
+                        total_dur=self.total,
+                        progress_callback=lambda c: self._emit(100.0 * c / self.total, c)
+                    )
+                else:
+                    clean_path = str(Path(tmp) / "clean.mp4")
+                    ok, msg = self.clip_svc.render_with_progress(
+                        clean_path, False, min(crf, 18),
+                        total_dur=self.total,
+                        progress_callback=self._p1
+                    )
+                    if ok:
+                        w, h = probe_size(clean_path)
+                        ok, msg = burn_overlay_video(
+                            clean_video=clean_path,
+                            out_video=temp_output,
+                            match=self.match,
+                            total_dur=self.total,
+                            opts=self.opts,
+                            width=w,
+                            height=h,
+                            team_a=self.team_a,
+                            team_b=self.team_b,
+                            crf=crf,
+                            progress_cb=self._p2,
+                            cwd=str(output.parent),
+                        )
+                if ok:
+                    os.replace(temp_output, output)
+                    msg = msg.replace(temp_output, str(output))
 
-            w, h = probe_size(clean_path)
-            # ========== B方案入口: 替换原来build_ass + burn_subtitles ==========
-            ok, msg = burn_overlay_video(
-                clean_video=clean_path,
-                out_video=self.out_path,
-                match=self.match,
-                total_dur=self.total,
-                opts=self.opts,
-                width=w,
-                height=h,
-                team_a=self.team_a,
-                team_b=self.team_b,
-                crf=crf,
-                progress_cb=self._p2,
-                cwd=out_dir
-            )
             self.finished_signal.emit(ok, msg if ok else f"导出失败: {msg}")
 
         except Exception as e:
             self.finished_signal.emit(False, f"异常: {str(e)}")
-        finally:
-            # 只清理clean视频, png临时文件已经在burn_overlay_video内部自动清理
-            try:
-                if os.path.exists(clean_path):
-                    os.remove(clean_path)
-            except Exception:
-                pass
