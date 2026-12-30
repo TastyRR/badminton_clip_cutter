@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QEventLoop, QPoint, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionSlider
 
 from models.match import MatchInfo, Round
 from ui.main_window import MainWindow
@@ -111,6 +111,52 @@ def test_shortcuts_seek_loaded_video_without_changing_playback_state(app, video)
         assert window.media_player.position() == 0
         send_key(QEvent.KeyRelease, Qt.Key_Left)
         assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+    finally:
+        window.media_player.stop()
+        window.close()
+
+
+@pytest.mark.parametrize("source_type", ["different_same_duration", "different_duration", "same"])
+def test_reloading_video_then_dragging_and_rewinding(app, tmp_path, source_type):
+    ffmpeg = Path(__file__).resolve().parent.parent / "bin" / "ffmpeg.exe"
+    if not ffmpeg.exists():
+        pytest.skip("Project FFmpeg is unavailable")
+    first = tmp_path / "first.mp4"
+    second = first if source_type == "same" else tmp_path / "second.mp4"
+    sources = [(first, 12)]
+    if second != first:
+        sources.append((second, 16 if source_type == "different_duration" else 12))
+    for path, duration in sources:
+        subprocess.run(
+            [
+                str(ffmpeg), "-v", "error", "-f", "lavfi", "-i",
+                f"testsrc2=size=160x90:rate=10:duration={duration}", "-c:v", "libx264",
+                "-pix_fmt", "yuv420p", str(path),
+            ],
+            check=True,
+        )
+    window = MainWindow()
+    window.show()
+    try:
+        for path in (first, second):
+            with patch("ui.main_window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+                wait_for_frame(window.video_widget.videoSink(), window.on_select_video)
+        expected_duration = 16 if source_type == "different_duration" else 12
+        assert window.media_player.duration() == expected_duration * 1000
+        assert window.video_total_sec == expected_duration
+        slider = window.slider_pos
+        option = QStyleOptionSlider()
+        slider.initStyleOption(option)
+        handle = slider.style().subControlRect(
+            QStyle.CC_Slider, option, QStyle.SC_SliderHandle, slider,
+        )
+        QTest.mousePress(slider, Qt.LeftButton, Qt.NoModifier, handle.center())
+        QTest.mouseMove(slider, QPoint(slider.width() // 2, slider.height() // 2))
+        QTest.mouseRelease(slider, Qt.LeftButton, Qt.NoModifier)
+        before = window.media_player.position()
+        assert abs(before - expected_duration * 500) <= 200
+        QTest.keyClick(slider, Qt.Key_Left)
+        assert abs(window.media_player.position() - (before - 2000)) < 100
     finally:
         window.media_player.stop()
         window.close()
@@ -290,6 +336,7 @@ def test_loading_does_not_interrupt_requested_playback(handler):
         media_player=player,
         round_info=SimpleNamespace(serve_ts=1),
         _changing_media_source=False,
+        on_player_duration_changed=Mock(),
     )
     handler(window, QMediaPlayer.MediaStatus.LoadedMedia)
     player.setPosition.assert_not_called()
