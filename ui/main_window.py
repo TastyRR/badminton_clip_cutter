@@ -1,10 +1,13 @@
 import re
 import time
 from datetime import date
+from pathlib import Path
 from PySide6.QtCore import QEvent, Qt, QUrl, QTimer, QDate
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QKeyEvent
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
-from PySide6.QtWidgets import QMainWindow, QFileDialog, QInputDialog, QDialog, QTableWidgetItem
+from PySide6.QtWidgets import (
+    QMainWindow, QFileDialog, QInputDialog, QDialog, QTableWidgetItem, QMessageBox, QWidget,
+)
 from models.match import MatchInfo, Round
 from services.clip_service import ClipService
 from ui.export_thread import ExportThread
@@ -48,7 +51,10 @@ class MainWindow(QMainWindow):
         self.video_widget.clicked.connect(self.on_play_pause)
 
         setup_main_window_layout(self)
-        self.slider_pos.installEventFilter(self)
+        self.setAcceptDrops(True)
+        for widget in self.findChildren(QWidget):
+            widget.setAcceptDrops(True)
+            widget.installEventFilter(self)
 
         self.btn_select_video.clicked.connect(self.on_select_video)
         self.btn_load_json.clicked.connect(self.on_load_json)
@@ -366,6 +372,9 @@ class MainWindow(QMainWindow):
         self.setFocus()
 
     def eventFilter(self, watched, event):
+        if (isinstance(event, (QDragEnterEvent, QDragMoveEvent, QDropEvent))
+                and event.mimeData().hasUrls()):
+            return self.handle_video_drop(event)
         if watched is self.slider_pos:
             if event.type() == QEvent.FocusOut:
                 self.stop_key_hold()
@@ -377,6 +386,48 @@ class MainWindow(QMainWindow):
                     self.keyReleaseEvent(event)
                     return True
         return super().eventFilter(watched, event)
+
+    def handle_video_drop(self, event):
+        urls = event.mimeData().urls()
+        if len(urls) != 1 or not urls[0].isLocalFile():
+            event.ignore()
+            if event.type() == QEvent.DragEnter:
+                self.log("请拖入单个本地视频文件（MP4、MKV 或 MOV）")
+            return True
+        path = Path(urls[0].toLocalFile())
+        if not path.is_file() or path.suffix.lower() not in (".mp4", ".mkv", ".mov"):
+            event.ignore()
+            if event.type() == QEvent.DragEnter:
+                self.log("无法载入：请拖入存在的 MP4、MKV 或 MOV 视频文件")
+            return True
+        if not event.possibleActions() & Qt.CopyAction:
+            event.ignore()
+            return True
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        if event.type() == QEvent.Drop:
+            if self.match and (self.match.rounds or self.match.marks or self.temp_serve_ts is not None):
+                answer = QMessageBox.question(
+                    self, "更换源视频",
+                    "载入新视频会清空当前标记，请先保存。是否继续？",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                )
+                if answer != QMessageBox.Yes:
+                    return True
+            self.open_source_video(str(path))
+        return True
+
+    def dragEnterEvent(self, event):
+        if not event.mimeData().hasUrls():
+            event.ignore()
+            return
+        self.handle_video_drop(event)
+
+    def dragMoveEvent(self, event):
+        self.handle_video_drop(event)
+
+    def dropEvent(self, event):
+        self.handle_video_drop(event)
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -450,6 +501,9 @@ class MainWindow(QMainWindow):
         fp, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频文件 (*.mp4 *.mkv *.mov)")
         if not fp:
             return
+        self.open_source_video(fp)
+
+    def open_source_video(self, fp: str):
         self.load_video_source(fp)
         self.match = MatchInfo(
             team_a_name=self.edt_team_a.text().strip(),

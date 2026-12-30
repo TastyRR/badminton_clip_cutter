@@ -8,8 +8,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QEventLoop, QPoint, QTimer, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QTimer, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeyEvent
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionSlider
@@ -80,6 +80,29 @@ def test_main_window_displays_initial_frame(app, video, tmp_path, load_json):
         assert abs(timestamp) < 100
         assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
         assert window.media_player.position() == 0
+    finally:
+        window.media_player.stop()
+        window.close()
+
+
+def test_dropped_video_displays_first_frame(app, video):
+    window = MainWindow()
+    window.show()
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(video))])
+    try:
+        def drop_video():
+            enter = QDragEnterEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            QApplication.sendEvent(window.video_widget, enter)
+            assert enter.isAccepted()
+            drop = QDropEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            QApplication.sendEvent(window.video_widget, drop)
+            assert drop.isAccepted()
+
+        timestamp = wait_for_frame(window.video_widget.videoSink(), drop_video)
+        assert abs(timestamp) < 100
+        assert window.match.video_path == str(video)
+        assert window.media_player.playbackState() == QMediaPlayer.PlaybackState.PausedState
     finally:
         window.media_player.stop()
         window.close()
